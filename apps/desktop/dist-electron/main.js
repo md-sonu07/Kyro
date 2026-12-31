@@ -1,4 +1,7 @@
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, globalShortcut, BrowserWindow, ipcMain, screen, shell } from "electron";
+import { spawn } from "child_process";
+import fs from "fs";
+import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 const __filename$1 = fileURLToPath(import.meta.url);
@@ -8,6 +11,144 @@ const MAIN_DIST = path.join(process.env.APP_ROOT, "dist-electron");
 const RENDERER_DIST = path.join(process.env.APP_ROOT, "dist");
 process.env.VITE_PUBLIC = process.env.VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, "public") : RENDERER_DIST;
 let win = null;
+let cursorWin = null;
+let notchWin = null;
+let backendProc = null;
+function isBackendHealthy() {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: "127.0.0.1", port: 8e3, path: "/health", timeout: 800 },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      }
+    );
+    req.on("error", () => resolve(false));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+function getBundledBackendExecutable() {
+  const candidates = [
+    path.join(process.resourcesPath, "backend", "kyro-backend"),
+    path.join(process.resourcesPath, "backend", "kyro-backend", "kyro-backend")
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+async function startBundledBackendIfNeeded() {
+  if (backendProc && !backendProc.killed) return;
+  if (await isBackendHealthy()) return;
+  const executable = getBundledBackendExecutable();
+  if (!executable) {
+    return;
+  }
+  try {
+    backendProc = spawn(executable, [], {
+      cwd: path.dirname(executable),
+      stdio: "ignore",
+      env: { ...process.env, KYRO_HOST: "127.0.0.1", KYRO_PORT: "8000" }
+    });
+    backendProc.on("exit", () => {
+      backendProc = null;
+    });
+  } catch (err) {
+    console.error("Failed to spawn bundled backend:", err);
+    backendProc = null;
+  }
+}
+function stopManagedBackend() {
+  if (backendProc && !backendProc.killed) {
+    try {
+      backendProc.kill("SIGTERM");
+    } catch {
+    }
+    backendProc = null;
+  }
+}
+function createNotchOverlay() {
+  if (notchWin && !notchWin.isDestroyed()) return notchWin;
+  const display = screen.getPrimaryDisplay();
+  const { x, y, width } = display.bounds;
+  const notchWidth = 360;
+  const notchHeight = 52;
+  notchWin = new BrowserWindow({
+    x: Math.round(x + (width - notchWidth) / 2),
+    y: y + 4,
+    width: notchWidth,
+    height: notchHeight,
+    transparent: true,
+    frame: false,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname$1, "preload.js"),
+      nodeIntegration: false,
+      contextIsolation: true
+    }
+  });
+  notchWin.setAlwaysOnTop(true, "screen-saver");
+  notchWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (process.env.VITE_DEV_SERVER_URL) {
+    notchWin.loadURL(`${process.env.VITE_DEV_SERVER_URL}/notch.html`);
+  } else {
+    notchWin.loadFile(path.join(RENDERER_DIST, "notch.html"));
+  }
+  notchWin.on("closed", () => {
+    notchWin = null;
+  });
+  return notchWin;
+}
+function isMainWindowVisibleAndFocused() {
+  if (!win || win.isDestroyed()) return false;
+  return win.isVisible() && !win.isMinimized() && win.isFocused();
+}
+function createCursorOverlay() {
+  if (cursorWin && !cursorWin.isDestroyed()) return cursorWin;
+  const display = screen.getPrimaryDisplay();
+  const { x, y, width, height } = display.bounds;
+  cursorWin = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    transparent: true,
+    frame: false,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname$1, "preload.js"),
+      nodeIntegration: false,
+      contextIsolation: true
+    }
+  });
+  cursorWin.setIgnoreMouseEvents(true, { forward: true });
+  cursorWin.setAlwaysOnTop(true, "screen-saver");
+  cursorWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (process.env.VITE_DEV_SERVER_URL) {
+    cursorWin.loadURL(`${process.env.VITE_DEV_SERVER_URL}/cursor.html`);
+  } else {
+    cursorWin.loadFile(path.join(RENDERER_DIST, "cursor.html"));
+  }
+  cursorWin.on("closed", () => {
+    cursorWin = null;
+  });
+  return cursorWin;
+}
 function createWindow() {
   win = new BrowserWindow({
     title: "Kyro — AI Desktop Agent",
@@ -24,6 +165,11 @@ function createWindow() {
       contextIsolation: true
     }
   });
+  win.setWindowButtonVisibility(true);
+  win.on("ready-to-show", () => win == null ? void 0 : win.setWindowButtonVisibility(true));
+  win.on("show", () => win == null ? void 0 : win.setWindowButtonVisibility(true));
+  win.on("focus", () => win == null ? void 0 : win.setWindowButtonVisibility(true));
+  win.on("restore", () => win == null ? void 0 : win.setWindowButtonVisibility(true));
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("https:") || url.startsWith("http:")) {
       shell.openExternal(url);
@@ -37,20 +183,108 @@ function createWindow() {
   }
 }
 app.on("window-all-closed", () => {
+  if (cursorWin && !cursorWin.isDestroyed()) {
+    cursorWin.close();
+  }
+  if (notchWin && !notchWin.isDestroyed()) {
+    notchWin.close();
+  }
   if (process.platform !== "darwin") {
     app.quit();
     win = null;
   }
 });
+app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
+  stopManagedBackend();
+});
 app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) {
+    void startBundledBackendIfNeeded();
     createWindow();
   }
 });
 app.whenReady().then(() => {
   ipcMain.handle("app:version", () => app.getVersion());
   ipcMain.handle("app:platform", () => process.platform);
+  ipcMain.on("kyro:cursor-update", (_event, payload) => {
+    const overlay = createCursorOverlay();
+    const display = screen.getDisplayNearestPoint({
+      x: Math.round(Number(payload == null ? void 0 : payload.x) || 0),
+      y: Math.round(Number(payload == null ? void 0 : payload.y) || 0)
+    });
+    const desired = display.bounds;
+    const current = overlay.getBounds();
+    if (current.x !== desired.x || current.y !== desired.y || current.width !== desired.width || current.height !== desired.height) {
+      overlay.setBounds(desired);
+    }
+    if (!overlay.isVisible()) overlay.showInactive();
+    const actualBounds = overlay.getBounds();
+    overlay.webContents.send("kyro:cursor-render", {
+      ...payload,
+      x: Math.round((Number(payload == null ? void 0 : payload.x) || 0) - actualBounds.x),
+      y: Math.round((Number(payload == null ? void 0 : payload.y) || 0) - actualBounds.y),
+      visible: true
+    });
+  });
+  ipcMain.on("kyro:cursor-hide", () => {
+    if (cursorWin && !cursorWin.isDestroyed()) {
+      cursorWin.webContents.send("kyro:cursor-render", { visible: false });
+      setTimeout(() => {
+        if (cursorWin && !cursorWin.isDestroyed()) cursorWin.hide();
+      }, 220);
+    }
+  });
+  ipcMain.on("kyro:notch-update", (_event, payload) => {
+    const showAtNotch = Boolean(payload == null ? void 0 : payload.visible) && !isMainWindowVisibleAndFocused();
+    if (!showAtNotch) {
+      if (notchWin && !notchWin.isDestroyed() && notchWin.isVisible()) {
+        notchWin.webContents.send("kyro:notch-render", { visible: false });
+        setTimeout(() => {
+          if (notchWin && !notchWin.isDestroyed()) notchWin.hide();
+        }, 180);
+      }
+      return;
+    }
+    const overlay = createNotchOverlay();
+    if (!overlay.isVisible()) overlay.showInactive();
+    overlay.webContents.send("kyro:notch-render", { ...payload, visible: true });
+  });
+  ipcMain.on("kyro:notch-action", (_event, action) => {
+    if ((action == null ? void 0 : action.type) === "open") {
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+      }
+      if (notchWin && !notchWin.isDestroyed()) {
+        notchWin.webContents.send("kyro:notch-render", { visible: false });
+        notchWin.hide();
+      }
+      return;
+    }
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("kyro:notch-action", action);
+    }
+  });
+  globalShortcut.register("CommandOrControl+Shift+Escape", () => {
+    if (cursorWin && !cursorWin.isDestroyed()) {
+      cursorWin.webContents.send("kyro:cursor-render", { visible: false });
+      cursorWin.hide();
+    }
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("kyro:computer-stop");
+    }
+  });
+  void startBundledBackendIfNeeded();
   createWindow();
+  win == null ? void 0 : win.on("focus", () => {
+    if (notchWin && !notchWin.isDestroyed()) {
+      notchWin.webContents.send("kyro:notch-render", { visible: false });
+      notchWin.hide();
+    }
+    win == null ? void 0 : win.setWindowButtonVisibility(true);
+  });
 });
 export {
   MAIN_DIST,

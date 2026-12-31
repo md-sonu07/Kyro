@@ -2,9 +2,28 @@
 node_modules/
 .pnp
 .pnp.js
+
+# Build Outputs & Packaging Artifacts
 dist/
+dist-electron/
 build/
+!scripts/build/
 out/
+release/
+*.dmg
+*.dmg.blockmap
+*.zip
+*.zip.blockmap
+*.AppImage
+*.blockmap
+apps/backend/build/
+apps/desktop/build/backend/
+
+# Keep app icon assets tracked
+!apps/desktop/build/
+apps/desktop/build/*
+!apps/desktop/build/icon.icns
+!apps/desktop/build/icon.png
 
 # Python
 __pycache__/
@@ -18,6 +37,8 @@ venv/
 ENV/
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
 htmlcov/
 
@@ -30,20 +51,28 @@ pnpm-debug.log*
 data/logs/*
 !data/logs/.gitkeep
 
-# Local Data / Cache / Databases
+# Local Data / Models / Cache / Databases
 data/database/*.db
 data/database/*.sqlite
+data/database/*.sqlite3
 data/cache/*
 !data/cache/.gitkeep
 data/memory/*
 !data/memory/.gitkeep
 data/sessions/*
 !data/sessions/.gitkeep
+data/models/*
+!data/models/.gitkeep
 
-# Environment variables
+# Environment variables & secrets
 .env
 .env.local
-.env.*.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.mobileprovision
 
 # OS
 .DS_Store
