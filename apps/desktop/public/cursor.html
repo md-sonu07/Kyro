@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Cairo Cursor Overlay</title>
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        pointer-events: none;
+        user-select: none;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      }
+
+      /* Exact click hotspot is (0, 0) of #cursor-wrap */
+      #cursor-wrap {
+        position: fixed;
+        top: 0;
+        left: 0;
+        transform: translate3d(-200px, -200px, 0);
+        transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+
+      #cursor-wrap.visible {
+        opacity: 1;
+      }
+
+      #ripple {
+        position: absolute;
+        top: -18px;
+        left: -18px;
+        width: 36px;
+        height: 36px;
+        border-radius: 9999px;
+        border: 2.5px solid #38bdf8;
+        opacity: 0;
+        transform: scale(0.25);
+      }
+
+      #ripple.ping {
+        animation: click-ripple 500ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+
+      @keyframes click-ripple {
+        0% { opacity: 0.95; transform: scale(0.25); }
+        100% { opacity: 0; transform: scale(1.95); }
+      }
+
+      #pointer-slot {
+        position: absolute;
+        top: 0;
+        left: 0;
+        transform-origin: 0 0;
+        transition: transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      #cursor-wrap.clicking #pointer-slot {
+        transform: scale(0.86);
+      }
+
+      #arrow-svg {
+        display: block;
+        width: 36px;
+        height: 36px;
+        filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.34));
+      }
+
+      #custom-img {
+        display: none;
+        width: 36px;
+        height: 36px;
+        object-fit: contain;
+        filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.32));
+      }
+
+      /* Single-line status pill directly underneath the moving cursor */
+      #label {
+        position: absolute;
+        top: 38px;
+        left: 2px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: rgba(15, 23, 42, 0.9);
+        color: #f8fafc;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1;
+        padding: 5px 10px;
+        border-radius: 9999px;
+        border: 1px solid rgba(56, 189, 248, 0.55);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+        backdrop-filter: blur(10px);
+        white-space: nowrap;
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      #label.hidden {
+        display: none;
+      }
+
+      .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 9999px;
+        background: #38bdf8;
+        flex-shrink: 0;
+      }
+
+      #label-text {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="cursor-wrap">
+      <div id="ripple"></div>
+      <div id="pointer-slot">
+        <!-- Proper sharp Skydive-style pointer arrow (tip aligned precisely at 0,0) -->
+        <svg id="arrow-svg" viewBox="0 0 32 32" fill="none">
+          <defs>
+            <linearGradient id="skyGrad" x1="1" y1="1" x2="24" y2="26" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#38BDF8" />
+              <stop offset="100%" stop-color="#0284C7" />
+            </linearGradient>
+            <linearGradient id="amberGrad" x1="1" y1="1" x2="24" y2="26" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#27272A" />
+              <stop offset="100%" stop-color="#09090B" />
+            </linearGradient>
+            <linearGradient id="emeraldGrad" x1="1" y1="1" x2="24" y2="26" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#34D399" />
+              <stop offset="100%" stop-color="#059669" />
+            </linearGradient>
+          </defs>
+          <!-- Clean crisp tapered arrow: tip sits directly at (0.8, 0.8) -->
+          <path
+            id="arrow-path"
+            d="M0.8 0.8L23.5 11.4C24.8 12.0 24.6 13.9 23.2 14.3L14.4 16.5L10.6 24.9C10.0 26.2 8.1 26.0 7.7 24.6L0.8 0.8Z"
+            fill="url(#skyGrad)"
+            stroke="#FFFFFF"
+            stroke-width="2"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <img id="custom-img" alt="cursor" />
+      </div>
+      <div id="label" class="hidden">
+        <span class="dot" id="label-dot"></span>
+        <span id="label-text"></span>
+      </div>
+    </div>
+
+    <script>
+      const wrap = document.getElementById('cursor-wrap');
+      const slot = document.getElementById('pointer-slot');
+      const arrowSvg = document.getElementById('arrow-svg');
+      const arrowPath = document.getElementById('arrow-path');
+      const customImg = document.getElementById('custom-img');
+      const ripple = document.getElementById('ripple');
+      const label = document.getElementById('label');
+      const labelDot = document.getElementById('label-dot');
+      const labelText = document.getElementById('label-text');
+      let clickTimer = null;
+
+      const PRESET_STYLES = {
+        'sky-arrow': { fill: 'url(#skyGrad)', stroke: '#FFFFFF', accent: '#38BDF8' },
+        'obsidian-amber': { fill: 'url(#amberGrad)', stroke: '#F59E0B', accent: '#F59E0B' },
+        'classic-light': { fill: '#FFFFFF', stroke: '#18181B', accent: '#38BDF8' },
+        'neon-emerald': { fill: 'url(#emeraldGrad)', stroke: '#FFFFFF', accent: '#10B981' },
+      };
+
+      function applyStyle(styleId, customUrl, hotspotX, hotspotY) {
+        if (styleId === 'custom' && customUrl) {
+          arrowSvg.style.display = 'none';
+          customImg.src = customUrl;
+          customImg.style.display = 'block';
+          const hx = Number.isFinite(Number(hotspotX)) ? Number(hotspotX) : 0;
+          const hy = Number.isFinite(Number(hotspotY)) ? Number(hotspotY) : 0;
+          slot.style.transform = `translate3d(${-hx}px, ${-hy}px, 0)`;
+          ripple.style.borderColor = '#38BDF8';
+          label.style.borderColor = 'rgba(56, 189, 248, 0.55)';
+          labelDot.style.background = '#38BDF8';
+          return;
+        }
+        customImg.style.display = 'none';
+        arrowSvg.style.display = 'block';
+        const st = PRESET_STYLES[styleId] || PRESET_STYLES['sky-arrow'];
+        arrowPath.setAttribute('fill', st.fill);
+        arrowPath.setAttribute('stroke', st.stroke);
+        // Align exact tip (0.8, 0.8) onto (0, 0) hotspot
+        slot.style.transform = 'translate3d(-1px, -1px, 0)';
+        ripple.style.borderColor = st.accent;
+        label.style.borderColor = `${st.accent}99`;
+        labelDot.style.background = st.accent;
+      }
+
+      window.addEventListener('DOMContentLoaded', () => {
+        applyStyle('sky-arrow', '', 0, 0);
+        if (!window.electronAPI?.on) return;
+        window.electronAPI.on('kyro:cursor-render', (payload) => {
+          if (!payload || !payload.visible) {
+            wrap.classList.remove('visible');
+            return;
+          }
+          if (payload.cursorStyle) {
+            applyStyle(
+              payload.cursorStyle,
+              payload.customCursorUrl,
+              payload.cursorHotspotX,
+              payload.cursorHotspotY
+            );
+          }
+          const x = Math.round(Number(payload.x) || 0);
+          const y = Math.round(Number(payload.y) || 0);
+          wrap.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+          wrap.classList.add('visible');
+
+          const text = payload.label ? String(payload.label).trim() : '';
+          if (text) {
+            labelText.textContent = text;
+            label.classList.remove('hidden');
+          } else {
+            label.classList.add('hidden');
+          }
+
+          if (payload.clicking) {
+            wrap.classList.add('clicking');
+            ripple.classList.remove('ping');
+            void ripple.offsetWidth;
+            ripple.classList.add('ping');
+            if (clickTimer) clearTimeout(clickTimer);
+            clickTimer = setTimeout(() => wrap.classList.remove('clicking'), 140);
+          }
+        });
+      });
+    </script>
+  </body>
+</html>
