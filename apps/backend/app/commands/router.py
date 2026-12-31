@@ -26,11 +26,51 @@ from app.ai.router import ai_router
 from app.ai.providers.base import Message, AIResponseChunk
 from app.core.logging import logger
 
-GREETING_WORDS = {"hey", "hi", "hello", "yo", "sup", "what's up", "good morning", "good evening", "how are you", "who are you"}
+GREETING_WORDS = {
+    "hey",
+    "hi",
+    "hy",
+    "hello",
+    "yo",
+    "sup",
+    "what's up",
+    "good morning",
+    "good evening",
+    "how are you",
+    "who are you",
+    "namaste",
+    "नमस्ते",
+    "हेलो",
+    "हे",
+}
+
+WAKE_PREFIX_RE = re.compile(
+    r"^(?:(?:hey|hi|hello|ok|okay|हे|हेलो)\s+)?(?:kyro|kairo|cairo|kiro|कायरो|काइरो|कैरो)[,\s.!?।]*",
+    re.IGNORECASE,
+)
+
+
+def _strip_edge_punct(value: str) -> str:
+    return re.sub(r"^[\s.,!?;:।\"']+|[\s.,!?;:।\"']+$", "", value)
+
 
 class CommandRouter:
     def parse_intent(self, text: str) -> ParsedIntent:
-        clean = text.strip().lower()
+        raw_text = text.strip()
+        wake_match = WAKE_PREFIX_RE.match(raw_text)
+        if wake_match:
+            remainder_raw = raw_text[wake_match.end():].strip()
+            remainder_clean = _strip_edge_punct(remainder_raw)
+            if not remainder_clean:
+                return ParsedIntent(
+                    intent_type=IntentType.GREETING,
+                    action_name="greeting",
+                    direct_reply="Hey! I'm listening. How can I help?",
+                )
+            raw_text = remainder_raw
+            text = remainder_raw
+
+        clean = _strip_edge_punct(raw_text.lower())
         
         # 1. Check Greetings
         if clean in GREETING_WORDS or clean.startswith("hello kyro") or clean.startswith("hey kyro"):
@@ -77,7 +117,7 @@ class CommandRouter:
             return ParsedIntent(intent_type=IntentType.SYSTEM_COMMAND, action_name="toggle_dark_mode")
 
         # 5. Check Media Controls
-        if clean in ["play music", "pause music", "pause", "resume music", "play", "stop music", "toggle music", "play spotify", "pause spotify", "music play pause"]:
+        if clean in ["play music", "play song", "play a song", "pause music", "pause", "resume music", "play", "stop music", "toggle music", "play spotify", "pause spotify", "music play pause"]:
             return ParsedIntent(intent_type=IntentType.SYSTEM_COMMAND, action_name="media_play_pause")
 
         if clean in ["next song", "next track", "skip song", "skip track", "next"]:
@@ -96,8 +136,16 @@ class CommandRouter:
         if clean in ["empty trash", "clean trash", "clear trash", "empty recycle bin"]:
             return ParsedIntent(intent_type=IntentType.SYSTEM_COMMAND, action_name="empty_trash")
 
-        # 7. Check Battery & System Specs
-        if clean in ["battery", "battery status", "battery level", "battery percentage", "check battery", "how much battery", "battery percent", "my battery", "batt"]:
+        # 7. Check Battery & System Specs (handles natural & slightly noisy STT phrasings)
+        battery_exact = {
+            "battery", "battery status", "battery level", "battery percentage",
+            "check battery", "how much battery", "battery percent", "my battery", "batt",
+        }
+        battery_natural = re.search(
+            r"^(?:what(?:'s|s| is)?|words|tell me|show|check|get|how(?:'s| is| much)?)\s+(?:the\s+|my\s+)?battery(?:\s+(?:is\s+)?(?:status|level|percent(?:age)?|charge|left|remaining|store))?$",
+            clean,
+        ) or re.match(r"^battery\s+(?:status|level|percent(?:age)?|charge|left|remaining)$", clean)
+        if clean in battery_exact or battery_natural:
             return ParsedIntent(intent_type=IntentType.SYSTEM_COMMAND, action_name="battery_status")
 
         if clean in ["system info", "system specs", "hardware specs", "mac specs", "system status", "specs", "computer specs"]:
@@ -147,7 +195,12 @@ class CommandRouter:
             params={"query": text},
         )
 
-    async def execute(self, text: str, provider_name: Optional[str] = None) -> CommandResult:
+    async def execute(
+        self,
+        text: str,
+        provider_name: Optional[str] = None,
+        skip_ai_generation: bool = False,
+    ) -> CommandResult:
         start = time.time()
         parsed = self.parse_intent(text)
         logger.info(f"CommandRouter parsed intent: {parsed.intent_type} (action: {parsed.action_name})")
@@ -254,6 +307,17 @@ class CommandRouter:
             )
 
         # Handle AI_QUERY
+        if skip_ai_generation:
+            return CommandResult(
+                success=True,
+                intent_type=parsed.intent_type,
+                action_executed="stream_required",
+                voice_response="",
+                text_response="",
+                execution_time_ms=round((time.time() - start) * 1000, 2),
+                stream_needed=True,
+            )
+
         provider = await ai_router.get_active_provider(provider_name)
         messages = [
             Message(role="system", content="You are Kyro, a fast and intelligent personal AI assistant on macOS. Answer concisely and helpfully."),

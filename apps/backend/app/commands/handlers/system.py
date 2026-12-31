@@ -94,8 +94,10 @@ async def set_brightness(level: int) -> Tuple[bool, str]:
         end repeat
     end tell
     '''
-    await run_applescript(script)
-    return True, f"Screen brightness set to {level}%."
+    success, err = await run_applescript(script)
+    if success:
+        return True, f"Screen brightness set to {level}%."
+    return False, f"Failed to adjust brightness: {err or 'Accessibility permission may be required.'}"
 
 async def increase_brightness(step: int = 15) -> Tuple[bool, str]:
     """Increases screen brightness."""
@@ -112,8 +114,10 @@ async def increase_brightness(step: int = 15) -> Tuple[bool, str]:
         end repeat
     end tell
     '''
-    await run_applescript(script)
-    return True, "Increased screen brightness."
+    success, err = await run_applescript(script)
+    if success:
+        return True, "Increased screen brightness."
+    return False, f"Failed to increase brightness: {err or 'Accessibility permission may be required.'}"
 
 async def decrease_brightness(step: int = 15) -> Tuple[bool, str]:
     """Decreases screen brightness."""
@@ -130,8 +134,10 @@ async def decrease_brightness(step: int = 15) -> Tuple[bool, str]:
         end repeat
     end tell
     '''
-    await run_applescript(script)
-    return True, "Decreased screen brightness."
+    success, err = await run_applescript(script)
+    if success:
+        return True, "Decreased screen brightness."
+    return False, f"Failed to decrease brightness: {err or 'Accessibility permission may be required.'}"
 
 # ==========================================
 # 2. 🔊 VOLUME & AUDIO CONTROLS
@@ -190,10 +196,10 @@ async def toggle_dark_mode() -> Tuple[bool, str]:
         end tell
     end tell
     '''
-    success, _ = await run_applescript(script)
+    success, err = await run_applescript(script)
     if success:
         return True, "Toggled macOS dark mode appearance."
-    return True, "Switched macOS appearance mode."
+    return False, f"Failed to toggle dark mode: {err or 'Permission denied.'}"
 
 # ==========================================
 # 4. 🎵 MEDIA CONTROLS (Spotify, Apple Music, Web)
@@ -217,7 +223,7 @@ async def media_play_pause() -> Tuple[bool, str]:
     success, app_name = await run_applescript(spotify_script)
     if success:
         return True, f"Toggled media playback ({app_name or 'Audio'})."
-    return True, "Media playback toggled."
+    return False, "Failed to toggle media playback."
 
 async def media_next_track() -> Tuple[bool, str]:
     """Skip to next track."""
@@ -230,8 +236,10 @@ async def media_next_track() -> Tuple[bool, str]:
         return "Apple Music next track"
     end if
     '''
-    await run_applescript(script)
-    return True, "Skipped to next track."
+    success, out = await run_applescript(script)
+    if success and out:
+        return True, "Skipped to next track."
+    return False, "No supported media player (Spotify or Music) is currently running."
 
 async def media_prev_track() -> Tuple[bool, str]:
     """Go to previous track."""
@@ -244,8 +252,10 @@ async def media_prev_track() -> Tuple[bool, str]:
         return "Apple Music previous track"
     end if
     '''
-    await run_applescript(script)
-    return True, "Playing previous track."
+    success, out = await run_applescript(script)
+    if success and out:
+        return True, "Playing previous track."
+    return False, "No supported media player (Spotify or Music) is currently running."
 
 # ==========================================
 # 5. 📸 SCREENSHOTS & DESKTOP ACTIONS
@@ -262,8 +272,11 @@ async def take_screenshot() -> Tuple[bool, str]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE
         )
-        await proc.communicate()
-        return True, f"Screenshot saved to your Desktop: {filename}"
+        _, stderr = await proc.communicate()
+        if proc.returncode == 0:
+            return True, f"Screenshot saved to your Desktop: {filename}"
+        err = stderr.decode().strip()
+        return False, f"Screenshot failed: {err or 'Screen Recording permission may be required.'}"
     except Exception as e:
         return False, f"Screenshot failed: {e}"
 

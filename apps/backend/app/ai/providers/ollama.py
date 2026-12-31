@@ -11,20 +11,22 @@ class OllamaProvider(BaseAIProvider):
         self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
         self.model = model or settings.ollama_model
 
-    async def is_available(self) -> bool:
+    async def is_available(self, base_url: Optional[str] = None) -> bool:
         """Check if local Ollama server is running and responding."""
+        target_url = (base_url or self.base_url).rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=1.5) as client:
-                res = await client.get(f"{self.base_url}/api/tags")
+                res = await client.get(f"{target_url}/api/tags")
                 return res.status_code == 200
         except Exception:
             return False
 
-    async def list_models(self) -> List[str]:
+    async def list_models(self, base_url: Optional[str] = None) -> List[str]:
         """Fetch all installed models in local Ollama."""
+        target_url = (base_url or self.base_url).rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=2.0) as client:
-                res = await client.get(f"{self.base_url}/api/tags")
+                res = await client.get(f"{target_url}/api/tags")
                 if res.status_code == 200:
                     data = res.json()
                     return [m.get("name") for m in data.get("models", [])]
@@ -32,10 +34,10 @@ class OllamaProvider(BaseAIProvider):
             logger.debug(f"Failed to list Ollama models: {e}")
         return []
 
-    async def resolve_model(self, requested_model: Optional[str] = None) -> str:
-        if requested_model:
-            return requested_model
-        models = await self.list_models()
+    async def resolve_model(self, requested_model: Optional[str] = None, base_url: Optional[str] = None) -> str:
+        if requested_model and requested_model.strip():
+            return requested_model.strip()
+        models = await self.list_models(base_url=base_url)
         if self.model in models:
             return self.model
         if models:
@@ -43,13 +45,22 @@ class OllamaProvider(BaseAIProvider):
         return self.model
 
     async def generate(self, messages: List[Message], **kwargs) -> str:
-        model_to_use = await self.resolve_model(kwargs.get("model"))
-        url = f"{self.base_url}/api/chat"
-        payload = {
+        target_url = (kwargs.get("base_url") or self.base_url).rstrip("/")
+        model_to_use = await self.resolve_model(kwargs.get("model"), base_url=target_url)
+        url = f"{target_url}/api/chat"
+        payload: Dict[str, Any] = {
             "model": model_to_use,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": False,
         }
+        options: Dict[str, Any] = {}
+        if kwargs.get("temperature") is not None:
+            options["temperature"] = kwargs["temperature"]
+        if kwargs.get("max_tokens") is not None:
+            options["num_predict"] = kwargs["max_tokens"]
+        if options:
+            payload["options"] = options
+
         async with httpx.AsyncClient(timeout=60.0) as client:
             res = await client.post(url, json=payload)
             res.raise_for_status()
@@ -57,13 +68,21 @@ class OllamaProvider(BaseAIProvider):
             return data.get("message", {}).get("content", "")
 
     async def stream(self, messages: List[Message], **kwargs) -> AsyncGenerator[AIResponseChunk, None]:
-        model_to_use = await self.resolve_model(kwargs.get("model"))
-        url = f"{self.base_url}/api/chat"
-        payload = {
+        target_url = (kwargs.get("base_url") or self.base_url).rstrip("/")
+        model_to_use = await self.resolve_model(kwargs.get("model"), base_url=target_url)
+        url = f"{target_url}/api/chat"
+        payload: Dict[str, Any] = {
             "model": model_to_use,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": True,
         }
+        options: Dict[str, Any] = {}
+        if kwargs.get("temperature") is not None:
+            options["temperature"] = kwargs["temperature"]
+        if kwargs.get("max_tokens") is not None:
+            options["num_predict"] = kwargs["max_tokens"]
+        if options:
+            payload["options"] = options
         async with httpx.AsyncClient(timeout=120.0) as client:
             async with client.stream("POST", url, json=payload) as response:
                 response.raise_for_status()
