@@ -1,6 +1,8 @@
 {
   "name": "kyro-desktop",
   "version": "0.1.0",
+  "description": "Kyro — Local-first macOS AI desktop assistant with real-time voice and computer control",
+  "author": "Kyro Team",
   "private": true,
   "main": "dist-electron/main.js",
   "type": "module",
@@ -46,15 +48,31 @@
     "appId": "com.kyro.desktop",
     "productName": "Kyro",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "files": [
       "dist/**/*",
       "dist-electron/**/*"
     ],
     "mac": {
-      "target": "dmg",
-      "category": "public.app-category.productivity"
+      "icon": "build/icon.icns",
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["arm64"]
+        }
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Kyro uses your microphone for wake-word detection and real-time voice conversations.",
+        "NSAppleEventsUsageDescription": "Kyro uses Automation to control apps on your Mac when requested.",
+        "NSScreenCaptureUsageDescription": "Kyro captures your screen during Computer Control mode to follow your instructions."
+      }
     }
   }
 }

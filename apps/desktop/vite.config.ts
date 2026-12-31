@@ -6,6 +6,7 @@ import path from 'path';
 
 // https://vitejs.dev/config/
 export default defineConfig({
+  base: './',
   plugins: [
     react(),
     electron([
@@ -32,6 +33,13 @@ export default defineConfig({
             outDir: 'dist-electron',
             sourcemap: true,
             minify: false,
+            rollupOptions: {
+              output: {
+                format: 'cjs',
+                entryFileNames: '[name].js',
+                inlineDynamicImports: true,
+              },
+            },
           },
         },
       },
