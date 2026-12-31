@@ -1,19 +1,18 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
-  Plus,
+  SquarePen,
   Search,
-  SlidersHorizontal,
+  Settings,
   MessageSquare,
   FolderKanban,
   CheckSquare,
-  Bot,
-  ChevronUp,
+  BotMessageSquare,
   Trash2,
-  Mic,
-  Sparkles,
-  LogOut,
-  Volume2
+  Sun,
+  Moon,
 } from 'lucide-react';
+import { loadStoredSettings, SETTINGS_UPDATED_EVENT } from '../services/api';
+import { getStoredThemeMode, resolveTheme, setThemeMode } from '../services/theme';
 
 export interface RecentChat {
   id: string;
@@ -26,6 +25,7 @@ interface SidebarProps {
   currentTab: string;
   setCurrentTab: (tab: string) => void;
   onNewChat: () => void;
+  onOpenSearch: () => void;
   recentChats: RecentChat[];
   activeChatId?: string | null;
   onSelectRecentChat: (chat: RecentChat) => void;
@@ -36,238 +36,196 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentTab,
   setCurrentTab,
   onNewChat,
+  onOpenSearch,
   recentChats,
   activeChatId,
   onSelectRecentChat,
-  onDeleteRecentChat
+  onDeleteRecentChat,
 }) => {
-  const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const profileRef = useRef<HTMLDivElement>(null);
+  const [userName, setUserName] = useState<string>(() => loadStoredSettings()?.userName || 'Danish');
+  const [isDark, setIsDark] = useState<boolean>(
+    () => resolveTheme(getStoredThemeMode()) === 'dark'
+  );
+  const userInitial = userName.trim().charAt(0).toUpperCase() || 'K';
+
+  useEffect(() => {
+    const sync = () => {
+      const s = loadStoredSettings();
+      setUserName(s?.userName || 'Danish');
+      setIsDark(resolveTheme(getStoredThemeMode()) === 'dark');
+    };
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    window.addEventListener(SETTINGS_UPDATED_EVENT, sync);
+    mq?.addEventListener('change', sync);
+    return () => {
+      window.removeEventListener(SETTINGS_UPDATED_EVENT, sync);
+      mq?.removeEventListener('change', sync);
+    };
+  }, []);
+
+  const handleToggleTheme = () => {
+    const next = isDark ? 'light' : 'dark';
+    setIsDark(setThemeMode(next) === 'dark');
+  };
 
   const mainNav = [
     { id: 'chats', label: 'Chats', icon: MessageSquare },
     { id: 'projects', label: 'Projects', icon: FolderKanban },
     { id: 'tasks', label: 'Tasks', icon: CheckSquare },
-    { id: 'agents', label: 'Agents', icon: Bot },
+    { id: 'agents', label: 'Agents', icon: BotMessageSquare },
   ];
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
-        setIsProfileOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
   return (
-    <aside className="w-64 h-full bg-[#FAF7F2] border-r border-[#EBE5DC] flex flex-col justify-between select-none text-[#18181B] font-sans shrink-0 relative">
-      <div className="flex flex-col flex-1 overflow-y-auto px-3.5 pt-12 space-y-4">
+    <aside className="w-60 h-full bg-[#FAF7F2] dark:bg-[#121212] border-r border-[#EBE5DC] dark:border-[#242424] flex flex-col justify-between select-none text-[#18181B] font-sans shrink-0 relative">
+      {/* Top Drag Strip with Compact Search Icon on Top-Right (ChatGPT-style) */}
+      <div className="h-14 px-2.5 flex items-center justify-end titlebar-drag shrink-0">
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          title="Search chats, commands & workspaces"
+          className="titlebar-no-drag p-1.5 rounded-lg text-[#71717A] hover:text-[#18181B] hover:bg-[#EFE9DF] dark:text-[#A3A3A3] dark:hover:text-[#ECECEC] dark:hover:bg-[#242424] transition-colors cursor-pointer"
+        >
+          <Search className="w-4 h-4" />
+        </button>
+      </div>
 
-        {/* Top Action Buttons */}
-        <div className="space-y-1">
-          <button
-            type="button"
-            onClick={onNewChat}
-            className="w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium text-[#18181B] hover:bg-[#F0EBE3] rounded-lg transition-colors text-left cursor-pointer group"
-          >
-            <Plus className="w-4 h-4 text-[#71717A] group-hover:text-[#18181B] transition-colors" />
-            <span>New chat</span>
-          </button>
+      <div className="flex flex-col flex-1 min-h-0 overflow-hidden pl-2.5 pr-1 pb-3 space-y-3">
+        {/* Fixed Top Controls (Never Scroll Away) */}
+        <div className="shrink-0 space-y-3 pr-1.5">
+          {/* Primary Actions */}
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={onNewChat}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 text-[13px] font-medium text-[#18181B] hover:bg-[#F0EBE3] dark:hover:bg-[#1E1E1E] rounded-lg transition-colors text-left cursor-pointer group"
+            >
+              <SquarePen className="w-4 h-4 text-[#71717A] group-hover:text-[#18181B] transition-colors shrink-0" />
+              <span>New chat</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setCurrentTab('search')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors text-left cursor-pointer group ${currentTab === 'search'
-                ? 'bg-[#EFE9DF] text-[#18181B] font-semibold'
-                : 'text-[#18181B] hover:bg-[#F0EBE3]'
+            <button
+              type="button"
+              onClick={() => setCurrentTab('customize')}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 text-[13px] rounded-lg transition-colors text-left cursor-pointer group ${
+                currentTab === 'customize'
+                  ? 'bg-[#EFE9DF] dark:bg-[#242424] text-[#18181B] font-medium'
+                  : 'text-[#3F3F46] hover:bg-[#F0EBE3] dark:hover:bg-[#1E1E1E] hover:text-[#18181B] font-medium'
               }`}
-          >
-            <Search className="w-4 h-4 text-[#71717A] group-hover:text-[#18181B] transition-colors" />
-            <span>Search</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCurrentTab('customize')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors text-left cursor-pointer group ${currentTab === 'customize'
-                ? 'bg-[#EFE9DF] text-[#18181B] font-semibold'
-                : 'text-[#18181B] hover:bg-[#F0EBE3]'
-              }`}
-          >
-            <SlidersHorizontal className="w-4 h-4 text-[#71717A] group-hover:text-[#18181B] transition-colors" />
-            <span>Customize</span>
-          </button>
-        </div>
-
-        <div className="h-[1px] bg-[#EBE5DC]/70 mx-1" />
-
-        {/* Main Navigation Items */}
-        <div className="space-y-0.5">
-          {mainNav.map((item) => {
-            const Icon = item.icon;
-            const isActive = currentTab === item.id;
-            return (
-              <button
-                type="button"
-                key={item.id}
-                onClick={() => setCurrentTab(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all cursor-pointer ${isActive
-                    ? 'bg-[#EFE9DF] text-[#18181B] font-semibold'
-                    : 'text-[#3F3F46] hover:bg-[#F2ECE3] hover:text-[#18181B]'
-                  }`}
-              >
-                <Icon className={`w-4 h-4 ${isActive ? 'text-[#18181B]' : 'text-[#71717A]'}`} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="h-[1px] bg-[#EBE5DC]/70 mx-1" />
-
-        {/* Dynamic RECENTS Section */}
-        <div className="space-y-2 pt-1 flex-1">
-          <div className="flex items-center justify-between px-3">
-            <span className="text-[11px] font-semibold tracking-wider text-[#8E887F] uppercase">
-              Recents
-            </span>
-            <span className="text-[10px] font-mono text-[#A1A1AA]">
-              {recentChats.length}
-            </span>
+            >
+              <Settings className="w-4 h-4 text-[#71717A] group-hover:text-[#18181B] transition-colors shrink-0" />
+              <span>Settings</span>
+            </button>
           </div>
 
-          <div className="space-y-1">
+          <div className="border-t border-[#EBE5DC]/70 dark:border-[#222222] mx-1" />
+
+          {/* Workspace Navigation */}
+          <div className="space-y-0.5">
+            {mainNav.map((item) => {
+              const Icon = item.icon;
+              const isActive = currentTab === item.id;
+              return (
+                <button
+                  type="button"
+                  key={item.id}
+                  onClick={() => setCurrentTab(item.id)}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#EFE9DF] dark:bg-[#242424] text-[#18181B] font-medium'
+                      : 'text-[#3F3F46] hover:bg-[#F0EBE3] dark:hover:bg-[#1E1E1E] hover:text-[#18181B] font-medium'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#18181B]' : 'text-[#71717A]'}`}
+                  />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="border-t border-[#EBE5DC]/70 dark:border-[#222222] mx-1" />
+        </div>
+
+        {/* Independently Scrollable Recents List */}
+        <div className="flex flex-col flex-1 min-h-0 space-y-1">
+          <div className="flex items-center justify-between px-2.5 pb-0.5 shrink-0">
+            <span className="text-[11px] font-medium text-[#8E887F]">Recents</span>
+            {recentChats.length > 0 && (
+              <span className="text-[10px] font-mono text-[#A1A1AA]">{recentChats.length}</span>
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-1">
             {recentChats.map((chat) => {
               const isSelected = activeChatId === chat.id;
               const isVoice = chat.mode === 'voice' || chat.title.startsWith('🎤');
+              const cleanTitle = chat.title.replace(/^🎤\s*/, '').trim() || 'Untitled';
               return (
                 <div
                   key={chat.id}
                   onClick={() => onSelectRecentChat(chat)}
-                  className={`w-full px-3 py-2 rounded-lg text-left transition-all group cursor-pointer flex items-center justify-between ${
+                  className={`w-full px-2.5 py-1.5 rounded-lg text-left transition-colors group cursor-pointer flex items-center justify-between gap-1.5 ${
                     isSelected
-                      ? 'bg-[#EFE9DF] font-semibold border border-[#E5DFD5]'
-                      : 'hover:bg-[#F0EBE3] border border-transparent'
+                      ? 'bg-[#EFE9DF] dark:bg-[#242424] text-[#18181B] font-medium'
+                      : 'text-[#3F3F46] hover:bg-[#F0EBE3] dark:hover:bg-[#1C1C1C] hover:text-[#18181B]'
                   }`}
                 >
-                  <div className="overflow-hidden pr-1.5 flex-1 min-w-0">
-                    <div className="text-xs font-semibold text-[#18181B] truncate flex items-center gap-1.5">
-                      {isVoice ? (
-                        <Mic className="w-3 h-3 text-[#D97706] shrink-0" />
-                      ) : (
-                        <MessageSquare className="w-3 h-3 text-[#71717A] shrink-0" />
-                      )}
-                      <span className="truncate">{chat.title.replace(/^🎤\s*/, '')}</span>
-                    </div>
-                    {chat.desc && (
-                      <div className="text-[11px] text-[#8E887F] truncate mt-0.5 font-normal">
-                        {chat.desc}
-                      </div>
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    {isVoice && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-[#D97706] shrink-0"
+                        title="Voice conversation"
+                      />
                     )}
+                    <span className="text-[13px] truncate">{cleanTitle}</span>
                   </div>
 
                   <button
                     type="button"
                     onClick={(e) => onDeleteRecentChat(chat.id, e)}
-                    className="opacity-0 group-hover:opacity-100 p-1 hover:bg-[#E5DFD5] rounded-md text-[#A1A1AA] hover:text-[#EF4444] transition-all cursor-pointer shrink-0 ml-1"
+                    className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-[#8E887F] hover:text-[#DC2626] hover:bg-[#E5DFD5] dark:hover:bg-[#2E2E2E] transition-all cursor-pointer shrink-0"
                     title="Delete chat"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
               );
             })}
 
             {recentChats.length === 0 && (
-              <div className="px-3 py-4 text-xs text-[#A1A1AA] italic text-center">
-                No recent conversations yet.
-              </div>
+              <div className="px-2.5 py-3 text-xs text-[#A1A1AA]">No conversations yet</div>
             )}
           </div>
         </div>
-
       </div>
 
-      {/* User Profile Pill at Bottom with interactive popover */}
-      <div className="p-3 border-t border-[#EBE5DC] bg-[#FAF7F2] relative" ref={profileRef}>
-        {/* Profile Popover Menu */}
-        {isProfileOpen && (
-          <div className="absolute left-3 right-3 bottom-full mb-2 bg-[#FFFFFF] border border-[#EAE4DB] rounded-xl shadow-xl p-3 z-50 animate-in fade-in zoom-in-95 duration-100 space-y-2.5">
-            <div className="flex items-center gap-2.5 pb-2.5 border-b border-[#F4EFEA]">
-              <div className="w-9 h-9 rounded-full bg-[#18181B] text-white flex items-center justify-center font-bold text-xs shadow-sm">
-                D
-              </div>
-              <div className="leading-tight">
-                <div className="text-xs font-bold text-[#18181B]">Danish</div>
-                <div className="text-[11px] text-[#8E887F]">danish@kyro.ai</div>
-              </div>
-            </div>
-
-            <div className="space-y-1 text-xs">
-              <div className="flex items-center justify-between p-1.5 rounded-lg bg-[#FAF7F2] text-[#52525B]">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <Mic className="w-3.5 h-3.5 text-[#D97706]" />
-                  Wake Word:
-                </span>
-                <span className="font-semibold text-[#18181B]">"Hey Kyro"</span>
-              </div>
-
-              <div className="flex items-center justify-between p-1.5 rounded-lg bg-[#FAF7F2] text-[#52525B]">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
-                  Local AI:
-                </span>
-                <span className="font-semibold text-[#18181B]">Qwen3 8B</span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setCurrentTab('customize');
-                  setIsProfileOpen(false);
-                }}
-                className="w-full flex items-center gap-2 p-2 rounded-lg hover:bg-[#FAF7F2] text-[#18181B] font-medium transition-colors text-left cursor-pointer"
-              >
-                <Volume2 className="w-3.5 h-3.5 text-[#71717A]" />
-                <span>Voice & Audio Settings</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  alert("Kyro session reset.");
-                  setIsProfileOpen(false);
-                }}
-                className="w-full flex items-center gap-2 p-2 rounded-lg hover:bg-[#FEF2F2] text-[#EF4444] font-medium transition-colors text-left cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Reset Kyro State</span>
-              </button>
-            </div>
+      {/* Compact Bottom Profile Footer */}
+      <div className="px-2.5 py-2.5 border-t border-[#EBE5DC] dark:border-[#222222] bg-[#FAF7F2] dark:bg-[#121212] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-7 h-7 rounded-full bg-[#18181B] dark:bg-[#2F2F2F] text-white dark:text-[#ECECEC] flex items-center justify-center font-bold text-[11px] shrink-0">
+            {userInitial}
           </div>
-        )}
+          <span className="text-xs font-semibold text-[#18181B] truncate">{userName}</span>
+        </div>
 
-        {/* Profile Trigger Pill */}
-        <div
-          onClick={() => setIsProfileOpen(!isProfileOpen)}
-          className={`flex items-center justify-between p-2 rounded-lg transition-all cursor-pointer ${isProfileOpen ? 'bg-[#EFE9DF]' : 'hover:bg-[#F0EBE3]'
-            }`}
-        >
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-[#18181B] text-white flex items-center justify-center font-bold text-xs shadow-sm">
-              D
-            </div>
-            <div className="leading-tight">
-              <div className="text-xs font-bold text-[#18181B]">Danish</div>
-              <div className="text-[10px] text-[#8E887F]">danish@kyro.ai</div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1 text-[#8E887F]">
-            <ChevronUp className={`w-3.5 h-3.5 transition-transform duration-150 ${isProfileOpen ? 'rotate-180 text-[#18181B]' : ''}`} />
-          </div>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className="p-1.5 rounded-lg text-[#71717A] hover:text-[#18181B] hover:bg-[#EFE9DF] dark:hover:bg-[#242424] transition-colors cursor-pointer"
+          >
+            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCurrentTab('customize')}
+            title="Settings"
+            className="p-1.5 rounded-lg text-[#71717A] hover:text-[#18181B] hover:bg-[#EFE9DF] dark:hover:bg-[#242424] transition-colors cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
     </aside>

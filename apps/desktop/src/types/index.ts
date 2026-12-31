@@ -27,6 +27,9 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
   provider?: string;
+  model?: string;
+  fallbackFrom?: string;
+  fallbackReason?: string;
   intentType?: string;
   actionExecuted?: string;
   executionTimeMs?: number;

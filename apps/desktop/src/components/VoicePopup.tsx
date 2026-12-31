@@ -8,12 +8,12 @@ import {
   Globe,
   Folder,
   Sliders,
-  Bot,
+  BotMessageSquare,
   Sparkles,
-  X,
-  Loader2
+  X
 } from 'lucide-react';
-import { executeCommand } from '../services/api';
+import { Button } from './ui';
+import { executeCommand, transcribeAudio } from '../services/api';
 import { CommandResult, ChatMessage, ChatSession } from '../types';
 
 interface VoicePopupProps {
@@ -34,64 +34,44 @@ export const VoicePopup: React.FC<VoicePopupProps> = ({
   const [loading, setLoading] = useState(false);
   const [lastResult, setLastResult] = useState<CommandResult | null>(null);
   const [voiceSpeechEnabled, setVoiceSpeechEnabled] = useState(true);
+  const [speechError, setSpeechError] = useState<string | null>(null);
 
-  const recognitionRef = useRef<any>(null);
+  const isListeningRef = useRef(false);
+  const loadingRef = useRef(false);
+  const isOpenRef = useRef(isOpen);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Initialize Web Speech API for voice recognition if available
   useEffect(() => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.lang = 'en-US';
+    isListeningRef.current = isListening;
+  }, [isListening]);
 
-      recognition.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript;
-        setInput(transcript);
-        setIsListening(false);
-        handleRunCommand(transcript);
-      };
-
-      recognition.onerror = () => {
-        setIsListening(false);
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-      };
-
-      recognitionRef.current = recognition;
-    }
-  }, []);
+  useEffect(() => {
+    loadingRef.current = loading;
+  }, [loading]);
 
   // Focus input when opened
   useEffect(() => {
+    isOpenRef.current = isOpen;
     if (isOpen) {
+      setSpeechError(null);
       setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [isOpen]);
-
-  const toggleListening = () => {
-    if (!recognitionRef.current) {
-      alert("Voice speech recognition is supported in Chromium/Electron. Type your command below!");
-      return;
-    }
-
-    if (isListening) {
-      recognitionRef.current.stop();
-      setIsListening(false);
     } else {
-      setInput('');
-      setIsListening(true);
-      try {
-        recognitionRef.current.start();
-      } catch {
-        setIsListening(false);
+      isListeningRef.current = false;
+      setIsListening(false);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
+      }
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
       }
     }
-  };
+  }, [isOpen]);
 
   const speakReply = (text: string) => {
     if (!voiceSpeechEnabled || !window.speechSynthesis) return;
@@ -103,8 +83,16 @@ export const VoicePopup: React.FC<VoicePopupProps> = ({
   };
 
   const handleRunCommand = async (cmdText?: string) => {
-    const text = cmdText || input;
-    if (!text.trim() || loading) return;
+    const text = (cmdText !== undefined ? cmdText : input).trim();
+    if (!text || loadingRef.current) return;
+
+    isListeningRef.current = false;
+    setIsListening(false);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
 
     setLoading(true);
     try {
@@ -163,6 +151,82 @@ export const VoicePopup: React.FC<VoicePopupProps> = ({
     }
   };
 
+  const toggleListening = async () => {
+    if (isListening) {
+      // User clicked to stop and transcribe
+      setIsListening(false);
+      isListeningRef.current = false;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
+      }
+      return;
+    }
+
+    try {
+      setSpeechError(null);
+      setInput('Listening to your voice...');
+      audioChunksRef.current = [];
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : 'audio/webm';
+      const recorder = new MediaRecorder(stream, { mimeType });
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) {
+          audioChunksRef.current.push(e.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        audioChunksRef.current = [];
+        if (micStreamRef.current) {
+          micStreamRef.current.getTracks().forEach((t) => t.stop());
+          micStreamRef.current = null;
+        }
+
+        if (!isOpenRef.current) return;
+        if (audioBlob.size > 500) {
+          try {
+            setInput('Transcribing speech...');
+            setLoading(true);
+            const { text } = await transcribeAudio(audioBlob);
+            if (!isOpenRef.current) return;
+            setLoading(false);
+            if (text && text.trim()) {
+              setInput(text.trim());
+              handleRunCommand(text.trim());
+            } else {
+              setInput('');
+              setSpeechError('No speech detected. Please speak clearly or type.');
+            }
+          } catch (err: any) {
+            setLoading(false);
+            setInput('');
+            setSpeechError('Transcription failed. Please check backend or type command.');
+          }
+        } else {
+          setInput('');
+        }
+      };
+
+      recorder.start(100);
+      mediaRecorderRef.current = recorder;
+      setIsListening(true);
+      isListeningRef.current = true;
+    } catch (err: any) {
+      setIsListening(false);
+      isListeningRef.current = false;
+      setSpeechError('Microphone permission denied or not available.');
+    }
+  };
+
   if (!isOpen) return null;
 
   const quickShortcuts = [
@@ -171,48 +235,51 @@ export const VoicePopup: React.FC<VoicePopupProps> = ({
     { label: "open spotify", icon: Sliders },
     { label: "search for React 19 features", icon: Globe },
     { label: "mute", icon: Volume2 },
-    { label: "what is artificial intelligence?", icon: Bot },
+    { label: "what is artificial intelligence?", icon: BotMessageSquare },
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 bg-slate-950/70 backdrop-blur-md animate-fadeIn">
+    <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 bg-black/40 backdrop-blur-md animate-fadeIn select-none font-sans">
       {/* Click outside to close */}
       <div className="absolute inset-0" onClick={onClose} />
 
       {/* Floating Spotlight Card */}
-      <div className="relative w-full max-w-xl mx-4 rounded-xl glass-panel border border-primary-500/40 p-5 shadow-2xl space-y-4 z-10 animate-slideDown">
+      <div className="relative w-full max-w-xl mx-4 rounded-2xl bg-[#FAF7F2] dark:bg-[#1C1C1C] border border-[#EAE4DB] dark:border-[#2E2E2E] p-5 shadow-2xl space-y-4 z-10 animate-slideDown">
 
         {/* Top Header Controls */}
-        <div className="flex items-center justify-between border-b border-border/60 pb-3">
+        <div className="flex items-center justify-between border-b border-[#EBE5DC] pb-3">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-primary-500 to-accent-violet flex items-center justify-center shadow-glow">
-              <Sparkles className="w-4 h-4 text-white" />
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#18181B] to-[#27272A] border border-[#3F3F46] flex items-center justify-center">
+              <Sparkles className="w-4 h-4 text-[#F59E0B]" />
             </div>
-            <span className="font-bold text-sm bg-gradient-to-r from-white to-slate-300 bg-clip-text text-transparent">
+            <span className="font-bold text-sm text-[#18181B]">
               Kyro Fast Assistant
             </span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-accent-cyan/10 text-accent-cyan border border-accent-cyan/30 font-mono">
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FAF6F0] text-[#D97706] border border-[#EBE3D7] font-mono font-semibold">
               VOICE & COMMANDS
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant={voiceSpeechEnabled ? 'amber' : 'secondary'}
+              size="xs"
               onClick={() => setVoiceSpeechEnabled(!voiceSpeechEnabled)}
               title={voiceSpeechEnabled ? "Voice Output Enabled" : "Voice Output Muted"}
-              className={`p-1.5 rounded-lg border text-xs transition-colors ${voiceSpeechEnabled
-                ? 'bg-primary-500/20 text-primary-400 border-primary-500/30'
-                : 'bg-surface text-slate-500 border-border'
-                }`}
+              className="!p-1.5"
             >
-              <Volume2 className="w-4 h-4" />
-            </button>
-            <button
+              <Volume2 className="w-3.5 h-3.5" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-surface border border-transparent hover:border-border transition-colors"
+              className="!p-1.5 text-[#71717A] hover:text-[#18181B]"
             >
-              <X className="w-4 h-4" />
-            </button>
+              <X className="w-3.5 h-3.5" />
+            </Button>
           </div>
         </div>
 
@@ -222,37 +289,54 @@ export const VoicePopup: React.FC<VoicePopupProps> = ({
             e.preventDefault();
             handleRunCommand();
           }}
-          className="relative flex items-center gap-3 bg-slate-900/90 border border-primary-500/50 rounded-xl px-4 py-3 shadow-inner focus-within:border-primary-400 transition-all"
+          className="relative flex items-center gap-2 bg-[#FFFFFF] dark:bg-[#212121] border border-[#EAE4DB] dark:border-[#2E2E2E] focus-within:border-[#D97706] focus-within:ring-2 focus-within:ring-[#D97706]/20 rounded-xl px-3 py-2 transition-all"
         >
           {/* Push-to-Talk Mic Button */}
-          <button
+          <Button
             type="button"
+            variant={isListening ? 'danger' : 'secondary'}
+            size="sm"
             onClick={toggleListening}
-            className={`p-2 rounded-xl transition-all ${isListening
-              ? 'bg-rose-500 text-white shadow-lg shadow-rose-500/30 animate-pulse scale-105'
-              : 'bg-primary-500/20 hover:bg-primary-500/30 text-primary-400 border border-primary-500/30'
-              }`}
+            className={`!p-2 !rounded-lg ${isListening ? 'animate-pulse' : ''}`}
+            title={isListening ? 'Stop listening' : 'Start voice recognition'}
           >
             {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          </button>
+          </Button>
 
           <input
             ref={inputRef}
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={isListening ? "Listening... Speak your command..." : "Say or type: 'open chrome', 'search for...', 'what is...'"}
-            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            placeholder={isListening ? "Listening... Speak your command..." : "Say or type: 'open chrome', 'search for...', 'brightness 80%'"}
+            className="flex-1 bg-transparent text-xs sm:text-sm text-[#18181B] placeholder-[#A1A1AA] focus:outline-none font-sans"
           />
 
-          <button
+          <Button
             type="submit"
+            variant="primary"
+            size="sm"
             disabled={!input.trim() || loading}
-            className="p-2 rounded-xl bg-primary-600 hover:bg-primary-500 text-white font-medium transition-all shadow-glow disabled:opacity-40"
+            loading={loading}
+            className="!p-2 !rounded-lg"
           >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-          </button>
+            <Send className="w-3.5 h-3.5" />
+          </Button>
         </form>
+
+        {/* Speech Recognition Error Notice */}
+        {speechError && (
+          <div className="flex items-center justify-between text-xs text-[#B45309] bg-[#FEF3C7] border border-[#FDE68A] rounded-xl px-3 py-2 animate-fadeIn font-sans">
+            <span>{speechError}</span>
+            <button
+              type="button"
+              onClick={() => setSpeechError(null)}
+              className="text-[#92400E] hover:text-[#78350F] font-bold ml-2 text-sm leading-none cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {/* Listening Waveform Animation */}
         {isListening && (
@@ -261,37 +345,37 @@ export const VoicePopup: React.FC<VoicePopupProps> = ({
               <span
                 key={i}
                 style={{ height: `${height}px` }}
-                className="w-1 bg-gradient-to-t from-accent-cyan to-primary-400 rounded-full animate-pulse"
+                className="w-1 bg-[#D97706] rounded-full animate-pulse"
               />
             ))}
-            <span className="text-xs text-accent-cyan font-mono ml-2">Live Listening...</span>
+            <span className="text-xs text-[#D97706] font-mono ml-2">Live Listening...</span>
           </div>
         )}
 
         {/* Fast Command Feedback Result */}
         {lastResult && (
-          <div className="p-3.5 rounded-xl bg-slate-900/90 border border-border/80 space-y-2 animate-fadeIn text-xs">
+          <div className="p-3.5 rounded-xl bg-[#FAF7F2] border border-[#EAE4DB] space-y-2 animate-fadeIn text-xs">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${lastResult.intent_type === 'OPEN_APP' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' :
-                  lastResult.intent_type === 'SEARCH_WEB' ? 'bg-accent-cyan/20 text-accent-cyan border border-accent-cyan/30' :
-                    lastResult.intent_type === 'GREETING' ? 'bg-primary-500/20 text-primary-400 border border-primary-500/30' :
-                      'bg-accent-violet/20 text-accent-violet border border-accent-violet/30'
+                <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${lastResult.intent_type === 'OPEN_APP' ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20' :
+                  lastResult.intent_type === 'SEARCH_WEB' ? 'bg-blue-500/10 text-blue-600 border border-blue-500/20' :
+                    lastResult.intent_type === 'GREETING' ? 'bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A]' :
+                      'bg-purple-500/10 text-purple-600 border border-purple-500/20'
                   }`}>
                   {lastResult.intent_type}
                 </span>
                 {lastResult.action_executed && (
-                  <span className="text-slate-400 font-mono text-[11px]">
+                  <span className="text-[#71717A] font-mono text-[11px]">
                     ↳ {lastResult.action_executed}
                   </span>
                 )}
               </div>
-              <span className="text-slate-500 font-mono text-[10px] flex items-center gap-1">
-                <Zap className="w-3 h-3 text-amber-400" /> {lastResult.execution_time_ms}ms
+              <span className="text-[#71717A] font-mono text-[10px] flex items-center gap-1">
+                <Zap className="w-3 h-3 text-[#D97706]" /> {lastResult.execution_time_ms}ms
               </span>
             </div>
 
-            <p className="text-slate-200 text-xs leading-relaxed font-sans pt-1">
+            <p className="text-[#18181B] text-xs leading-relaxed font-sans pt-1">
               {lastResult.text_response}
             </p>
           </div>
@@ -299,29 +383,32 @@ export const VoicePopup: React.FC<VoicePopupProps> = ({
 
         {/* Quick Command Suggestions */}
         <div className="space-y-1.5 pt-1">
-          <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+          <div className="text-[11px] font-bold text-[#71717A] uppercase tracking-wider">
             Quick Actions
           </div>
           <div className="flex flex-wrap gap-1.5">
             {quickShortcuts.map((sc, idx) => (
-              <button
+              <Button
                 key={idx}
+                type="button"
+                variant="secondary"
+                size="xs"
                 onClick={() => {
                   setInput(sc.label);
                   handleRunCommand(sc.label);
                 }}
-                className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white bg-slate-900/80 hover:bg-slate-800 border border-border/80 px-2.5 py-1.5 rounded-xl transition-all font-mono"
+                className="!font-mono !text-xs !bg-[#FFFFFF] hover:!bg-[#FAF7F2] !border-[#EAE4DB] !text-[#18181B] !rounded-lg"
+                icon={<sc.icon className="w-3 h-3 text-[#D97706]" />}
               >
-                <sc.icon className="w-3 h-3 text-accent-cyan" />
-                <span>{sc.label}</span>
-              </button>
+                {sc.label}
+              </Button>
             ))}
           </div>
         </div>
 
         {/* Footer Shortcut Tip */}
-        <div className="text-center text-[10px] text-slate-500 font-mono pt-1">
-          Press <kbd className="px-1.5 py-0.5 rounded bg-slate-900 border border-border text-slate-400">Esc</kbd> to close • Click Mic for Push-to-Talk
+        <div className="text-center text-[11px] text-[#A1A1AA] font-mono pt-1">
+          Press <kbd className="px-1.5 py-0.5 rounded bg-[#FFFFFF] dark:bg-[#212121] border border-[#EAE4DB] dark:border-[#2E2E2E] text-[#71717A] text-[10px] font-semibold">Esc</kbd> to close • Click Mic for Push-to-Talk
         </div>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Search, MessageSquare, Terminal, FileCode, ArrowRight } from 'lucide-react';
+import { Input } from './ui';
 import { ChatSession } from '../types';
 
 interface SearchViewProps {
@@ -78,20 +79,19 @@ export const SearchView: React.FC<SearchViewProps> = ({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-8 max-w-3xl mx-auto w-full select-none font-sans">
+    <div className="flex-1 overflow-y-auto p-8 max-w-4xl mx-auto w-full select-none font-sans">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-[#18181B] mb-2">Universal Search</h1>
-        <div className="relative">
-          <Search className="w-5 h-5 text-[#8E887F] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            autoFocus
-            placeholder="Search recent conversations, commands, files, or agents..."
-            className="w-full pl-12 pr-4 py-3 rounded-xl bg-[#FFFFFF] border border-[#EAE4DB] shadow-hero text-sm text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:ring-2 focus:ring-[#D97706]/30"
-          />
-        </div>
+        <Input
+          size="lg"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          autoFocus
+          clearable
+          onClear={() => setQuery('')}
+          icon={<Search className="w-5 h-5 text-[#8E887F]" />}
+          placeholder="Search recent conversations, commands, files, or agents..."
+        />
       </div>
 
       <div className="space-y-2">
