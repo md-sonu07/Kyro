@@ -3,8 +3,7 @@ import {
   Search,
   MessageSquare,
   Terminal,
-  FolderGit2,
-  BotMessageSquare,
+  Zap,
   CornerDownLeft,
   X,
   Loader2,
@@ -12,10 +11,11 @@ import {
 } from 'lucide-react';
 import { ChatSession } from '../types';
 import { executeCommand } from '../services/api';
+import { executeRoutine, loadStoredRoutines } from '../services/routines';
 
 interface SearchResultItem {
   id: string;
-  group: 'Chats' | 'Commands' | 'Workspaces' | 'Agents';
+  group: 'Chats' | 'Routines' | 'Commands';
   title: string;
   subtitle: string;
   icon: React.ElementType;
@@ -57,18 +57,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
     setTimeout(() => inputRef.current?.focus(), 20);
   }, [isOpen]);
 
-  const savedWorkspaces = useMemo<Array<{ id: string; name: string; path: string; type?: string }>>(() => {
+  const savedRoutines = useMemo(() => {
     if (!isOpen) return [];
-    try {
-      const raw = localStorage.getItem('kyro_workspaces');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // ignore
-    }
-    return [];
+    return loadStoredRoutines();
   }, [isOpen]);
 
   const allItems = useMemo<SearchResultItem[]>(() => {
@@ -119,34 +110,45 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       },
     }));
 
-    const workspaces: SearchResultItem[] = savedWorkspaces.map((ws) => ({
-      id: `ws-${ws.id}`,
-      group: 'Workspaces',
-      title: ws.name,
-      subtitle: ws.path,
-      icon: FolderGit2,
-      action: () => {
-        onNavigateTab('projects');
-        onClose();
-      },
-    }));
-
-    const shortcuts: SearchResultItem[] = [
+    const routines: SearchResultItem[] = [
+      ...savedRoutines.map((routine) => ({
+        id: `routine-${routine.id}`,
+        group: 'Routines' as const,
+        title: routine.name,
+        subtitle: routine.triggerPhrase
+          ? `Trigger: "${routine.triggerPhrase}" · ${routine.steps.length} step${routine.steps.length === 1 ? '' : 's'}`
+          : `${routine.steps.length} step${routine.steps.length === 1 ? '' : 's'}`,
+        icon: Zap,
+        action: async () => {
+          setRunningId(`routine-${routine.id}`);
+          setStatusMessage(null);
+          try {
+            const res = await executeRoutine(routine);
+            setStatusMessage(res.summary);
+            onCommandResult?.(routine.name, res.summary);
+            setTimeout(() => onClose(), 900);
+          } catch (err: any) {
+            setStatusMessage(`Failed: ${err?.message || 'error'}`);
+          } finally {
+            setRunningId(null);
+          }
+        },
+      })),
       {
-        id: 'nav-agents',
-        group: 'Agents',
-        title: 'Browse Autonomous Agents',
-        subtitle: 'Switch or create custom system prompt personas',
-        icon: BotMessageSquare,
+        id: 'nav-automations',
+        group: 'Routines' as const,
+        title: 'Manage Automations',
+        subtitle: 'Create, edit, and run multi-step routines',
+        icon: Zap,
         action: () => {
-          onNavigateTab('agents');
+          onNavigateTab('automations');
           onClose();
         },
       },
     ];
 
-    return [...chats, ...commands, ...workspaces, ...shortcuts];
-  }, [chatSessions, savedWorkspaces, onSelectSession, onNavigateTab, onClose, onCommandResult]);
+    return [...chats, ...routines, ...commands];
+  }, [chatSessions, savedRoutines, onSelectSession, onNavigateTab, onClose, onCommandResult]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -188,7 +190,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
   if (!isOpen) return null;
 
-  const groupedOrder: Array<SearchResultItem['group']> = ['Chats', 'Commands', 'Workspaces', 'Agents'];
+  const groupedOrder: Array<SearchResultItem['group']> = ['Chats', 'Routines', 'Commands'];
   let runningCounter = 0;
 
   return (
@@ -208,7 +210,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search chats, commands, workspaces..."
+            placeholder="Search chats, routines, commands..."
             className="flex-1 text-sm bg-transparent text-[#18181B] dark:text-[#ECECEC] placeholder-[#A1A1AA] focus:outline-none select-text"
           />
           {query && (
@@ -239,7 +241,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
         )}
 
         {/* Results */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-2">
+        <div className="flex-1 overflow-y-auto no-scrollbar p-2 space-y-2">
           {filtered.length === 0 ? (
             <div className="py-12 text-center text-xs text-[#8E887F]">
               No matches found for &ldquo;{query}&rdquo;.

@@ -36,7 +36,7 @@ interface LocalModelsTabProps {
   activeTtsVoice: string;
   activeTtsProvider: string;
   onSelectSttPack: (packId: string) => void;
-  onSelectTtsVoice: (modelRef: string) => void;
+  onSelectTtsVoice: (modelRef: string, engine?: 'piper' | 'mithi') => void;
   onModelsChanged?: () => void;
 }
 
@@ -60,6 +60,7 @@ const CATEGORY_OPTIONS = [
 
 const ENGINE_OPTIONS = [
   { value: 'piper', label: 'Piper' },
+  { value: 'mithi', label: 'Mithi' },
   { value: 'tinyasr', label: 'TinyASR' },
   { value: 'custom', label: 'Custom' },
 ];
@@ -89,7 +90,7 @@ export const LocalModelsTab: React.FC<LocalModelsTabProps> = ({
   const [sourceMode, setSourceMode] = useState<'local' | 'url'>('local');
   const [customName, setCustomName] = useState('');
   const [customCategory, setCustomCategory] = useState<'stt' | 'tts' | 'vad'>('tts');
-  const [customEngine, setCustomEngine] = useState<'tinyasr' | 'piper' | 'custom'>('piper');
+  const [customEngine, setCustomEngine] = useState<'tinyasr' | 'piper' | 'mithi' | 'custom'>('piper');
   const [customLanguage, setCustomLanguage] = useState('en-US');
   const [customLocalPath, setCustomLocalPath] = useState('');
   const [customDownloadUrl, setCustomDownloadUrl] = useState('');
@@ -299,8 +300,10 @@ export const LocalModelsTab: React.FC<LocalModelsTabProps> = ({
     const isActiveStt = pack.category === 'stt' && activeSttPack === pack.id;
     const isActiveTts =
       pack.category === 'tts' &&
-      activeTtsProvider === 'piper' &&
-      activeTtsVoice === pack.model_ref;
+      ((pack.engine === 'piper' && activeTtsProvider === 'piper' && activeTtsVoice === pack.model_ref) ||
+        (pack.engine === 'mithi' &&
+          activeTtsProvider === 'mithi' &&
+          (activeTtsVoice === pack.model_ref || activeTtsVoice.startsWith(`${pack.id}:`))));
     const testRes = testResults[pack.id];
     const canTest =
       pack.installed &&
@@ -374,16 +377,18 @@ export const LocalModelsTab: React.FC<LocalModelsTabProps> = ({
                     Use
                   </Button>
                 )}
-                {pack.category === 'tts' && pack.engine === 'piper' && !isActiveTts && (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={!pack.engine_available}
-                    onClick={() => onSelectTtsVoice(pack.model_ref)}
-                  >
-                    Use
-                  </Button>
-                )}
+                {pack.category === 'tts' &&
+                  (pack.engine === 'piper' || pack.engine === 'mithi') &&
+                  !isActiveTts && (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      disabled={!pack.engine_available}
+                      onClick={() => onSelectTtsVoice(pack.model_ref, pack.engine as 'piper' | 'mithi')}
+                    >
+                      Use
+                    </Button>
+                  )}
                 {canTest && (
                   <Button
                     variant="ghost"
@@ -450,6 +455,11 @@ export const LocalModelsTab: React.FC<LocalModelsTabProps> = ({
         {pack.category === 'tts' && pack.engine === 'piper' && !pack.engine_available && (
           <div className="text-[10px] font-mono text-[#B45309]">
             Install `piper` CLI to synthesize locally (Preview works without it).
+          </div>
+        )}
+        {pack.category === 'tts' && pack.engine === 'mithi' && !pack.engine_available && (
+          <div className="text-[10px] font-mono text-[#71717A] dark:text-[#A3A3A3]">
+            Weights download directly; local synthesis needs Mithi Python deps (torch, transformers, safetensors, soundfile, misaki, espeakng-loader).
           </div>
         )}
 
@@ -577,7 +587,7 @@ export const LocalModelsTab: React.FC<LocalModelsTabProps> = ({
               size="sm"
               label="Engine"
               value={customEngine}
-              onChange={(val) => setCustomEngine(val as 'tinyasr' | 'piper' | 'custom')}
+              onChange={(val) => setCustomEngine(val as 'tinyasr' | 'piper' | 'mithi' | 'custom')}
               options={ENGINE_OPTIONS}
             />
             <Input

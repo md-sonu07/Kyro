@@ -1,99 +1,67 @@
 import React from 'react';
-import { Sparkles, MessageSquare, Mic, MousePointer2 } from 'lucide-react';
-import { CURSOR_ANCHOR_ID } from '../services/computer';
+import { PanelTop } from 'lucide-react';
+import { Tooltip } from './ui/Tooltip';
 
 export type TopNavView = 'chats' | 'assistant';
 
 interface TopNavProps {
-  activeView: TopNavView;
-  setActiveView: (view: TopNavView) => void;
   backendConnected: boolean;
-  computerMode?: boolean;
-  onToggleComputerMode?: () => void;
+  notchOpen?: boolean;
+  onToggleNotch?: () => void;
+  notchShortcut?: string;
 }
 
 export const TopNav: React.FC<TopNavProps> = ({
-  activeView,
-  setActiveView,
   backendConnected,
-  computerMode = false,
-  onToggleComputerMode,
+  notchOpen = false,
+  onToggleNotch,
+  notchShortcut,
 }) => {
   return (
-    <header className="h-14 w-full flex items-center justify-between px-6 titlebar-drag select-none shrink-0 bg-[#FAF7F2]/60 dark:bg-[#171717]/80 backdrop-blur-md border-b border-[#EBE5DC]/70 dark:border-[#242424] z-20 font-sans">
-      {/* Kyro AI Brand Badge */}
-      <div className="titlebar-no-drag flex items-center gap-2.5 group">
-        <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-[#18181B] to-[#3F3F46] border border-[#3F3F46] flex items-center justify-center text-white shadow-sm group-hover:scale-105 transition-transform">
-          <Sparkles className="w-3.5 h-3.5 text-[#F59E0B]" />
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs font-extrabold tracking-tight text-[#18181B] uppercase">
-            Kyro
-          </span>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] font-semibold leading-none">
-            AI
-          </span>
-        </div>
+    <header className="h-14 w-full flex items-center justify-between pl-0 pr-6 titlebar-drag select-none shrink-0 bg-[#FAF7F2]/60 dark:bg-[#171717]/80 backdrop-blur-md border-b border-[#EBE5DC]/70 dark:border-[#242424] z-20 font-sans">
+      {/* Kyro Brand Pill Tab — attached flush to left sidebar border, rounded-r-full */}
+      <div className="titlebar-no-drag flex items-center gap-2 pl-4 pr-4 py-1.5 rounded-r-full bg-[#FFFFFF] dark:bg-[#212121] border border-l-0 border-[#EAE4DB] dark:border-[#2E2E2E] select-none">
+        <span className="w-5 h-5 rounded-[6px] bg-[#18181B] dark:bg-[#ECECEC] text-white dark:text-[#171717] flex items-center justify-center shrink-0">
+          <svg
+            viewBox="0 0 16 16"
+            className="w-3.5 h-3.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4.2 3v10" />
+            <path d="M11.6 3.5L5.2 8.2l6.4 4.8" />
+            <path d="M9.8 3.2h2.6v2.6" />
+          </svg>
+        </span>
+        <span className="text-[12.5px] font-bold tracking-[0.06em] text-[#18181B] dark:text-[#ECECEC] uppercase leading-none">
+          Kyro
+        </span>
       </div>
 
-      {/* Center Segmented Pill Controller [ Chat | Voice Assistant ] */}
-      <div className="titlebar-no-drag bg-[#EBE5DC]/80 dark:bg-[#222222] p-1 rounded-full flex items-center shadow-inner text-xs font-medium border border-[#E0D9CE] dark:border-[#2E2E2E]">
-        <button
-          type="button"
-          onClick={() => setActiveView('chats')}
-          className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full transition-all cursor-pointer ${
-            activeView === 'chats'
-              ? 'bg-[#FFFFFF] text-[#18181B] dark:bg-[#2F2F2F] dark:text-white font-bold shadow-sm'
-              : 'text-[#71717A] hover:text-[#18181B]'
-          }`}
-        >
-          <MessageSquare
-            className={`w-3.5 h-3.5 ${
-              activeView === 'chats' ? 'text-[#18181B] dark:text-white' : 'text-[#8E887F]'
-            }`}
-          />
-          <span>Chat</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveView('assistant')}
-          className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full transition-all cursor-pointer ${
-            activeView === 'assistant'
-              ? 'bg-[#18181B] text-[#FFFFFF] dark:bg-[#ECECEC] dark:text-[#171717] font-bold shadow-sm'
-              : 'text-[#71717A] hover:text-[#18181B]'
-          }`}
-        >
-          <Mic
-            className={`w-3.5 h-3.5 ${
-              activeView === 'assistant'
-                ? 'text-[#F59E0B] dark:text-[#D97706] animate-pulse'
-                : 'text-[#8E887F]'
-            }`}
-          />
-          <span>Voice Assistant</span>
-        </button>
-      </div>
-
-      {/* Right Computer-Control Cursor Symbol & Backend Status Pill */}
+      {/* Unified Right Controls: Floating Notch HUD Toggle | Backend Status */}
       <div className="titlebar-no-drag flex items-center gap-2">
-        <button
-          id={CURSOR_ANCHOR_ID}
-          type="button"
-          onClick={onToggleComputerMode}
-          title={
-            computerMode
-              ? 'Computer Control active — click to hide'
-              : 'Activate Computer Control (arrow cursor)'
-          }
-          className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-            computerMode
-              ? 'border-[#38BDF8] bg-[#E0F2FE] text-[#0284C7] dark:bg-[#0C4A6E]/50 dark:text-[#7DD3FC] dark:border-[#0284C7]'
-              : 'border-[#EAE4DB] bg-[#FFFFFF]/80 hover:bg-[#F0EBE3] text-[#52525B] hover:text-[#18181B] dark:border-[#2E2E2E] dark:bg-[#212121] dark:hover:bg-[#2A2A2A] dark:text-[#A3A3A3] dark:hover:text-[#ECECEC]'
-          }`}
+        <Tooltip
+          label={notchOpen ? 'Hide Notch HUD' : 'Show Notch HUD'}
+          shortcut={notchShortcut}
+          position="bottom"
         >
-          <MousePointer2 className="w-3.5 h-3.5" />
-        </button>
+          <button
+            type="button"
+            onClick={() => onToggleNotch?.()}
+            aria-label={notchOpen ? 'Hide Floating Notch HUD' : 'Show Floating Notch HUD'}
+            className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+              notchOpen
+                ? 'border-[#18181B] bg-[#18181B] text-white dark:border-[#ECECEC] dark:bg-[#ECECEC] dark:text-[#171717]'
+                : 'border-[#EAE4DB] bg-[#FFFFFF]/80 hover:bg-[#F0EBE3] text-[#52525B] hover:text-[#18181B] dark:border-[#2E2E2E] dark:bg-[#212121] dark:hover:bg-[#2A2A2A] dark:text-[#A3A3A3] dark:hover:text-[#ECECEC]'
+            }`}
+          >
+            <PanelTop className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
 
         <div
           className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-mono ${

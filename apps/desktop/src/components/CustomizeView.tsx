@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Activity,
   BotMessageSquare,
@@ -7,10 +7,10 @@ import {
   Cpu,
   Database,
   Download,
-  FlaskConical,
   Gauge,
   Globe,
   HardDrive,
+  Keyboard,
   Lock,
   Mic,
   Monitor,
@@ -34,18 +34,24 @@ import {
 import { Button, Input, Dropdown, Checkbox } from './ui';
 import { LocalModelsTab } from './LocalModelsTab';
 import { ActivityLogsTab } from './ActivityLogsTab';
+import { ShortcutsTab } from './ShortcutsTab';
+import { LLMProvidersTab, ProviderConfig, ProviderKey } from './LLMProvidersTab';
 import {
   checkBackendHealth,
   clearActivityLogs,
   clearStoredChatHistory,
   DEFAULT_API_BASE_URL,
+  discoverAIEndpoints,
+  DiscoveredEndpoint,
+  DiscoveryResponse,
+  fetchProviderModels,
   getModelPacks,
-  getOllamaModels,
   getSystemInfo,
   getTTSVoices,
   getVoiceStatus,
   loadStoredSettings,
   ModelPackInfo,
+  OPEN_SETTINGS_SECTION_EVENT,
   saveStoredSettings,
   SETTINGS_UPDATED_EVENT,
   synthesizeSpeechWithMeta,
@@ -56,20 +62,10 @@ import {
 import { VoicePickerModal } from './VoicePickerModal';
 import {
   CursorPresetId,
-  getTopCursorAnchorScreenPoint,
-  hideOverlayCursor,
+  moveComputerCursor,
 } from '../services/computer';
 import { applyTheme, ThemeMode } from '../services/theme';
 import { BackendHealthResponse, SystemInfoResponse, VoiceStatusResponse } from '../types';
-
-interface ProviderConfig {
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-  temperature: number;
-  maxTokens: number;
-  customHeaders?: string;
-}
 
 interface KyroSettings {
   userName: string;
@@ -78,6 +74,7 @@ interface KyroSettings {
   systemPrompt: string;
   wakeWord: string;
   autoListen: boolean;
+  notchHudEnabled: boolean;
   silenceTimeoutMs: number;
   speechLanguage: string;
   sttProvider: 'auto' | 'tinyasr' | 'gemini' | 'groq' | 'openai' | 'custom';
@@ -85,7 +82,7 @@ interface KyroSettings {
   customSttUrl: string;
   customSttKey: string;
   customSttModel: string;
-  ttsProvider: 'auto' | 'edge_tts' | 'piper' | 'macos_say' | 'custom';
+  ttsProvider: 'auto' | 'edge_tts' | 'piper' | 'mithi' | 'macos_say' | 'custom';
   selectedVoice: string;
   speechSpeed: number;
   speechPitch: number;
@@ -123,7 +120,8 @@ const DEFAULT_SETTINGS: KyroSettings = {
     'You are Kyro, an autonomous, fast, intelligent AI desktop assistant. Answer concisely and helpfully.',
   wakeWord: 'Hey Kyro',
   autoListen: true,
-  silenceTimeoutMs: 900,
+  notchHudEnabled: true,
+  silenceTimeoutMs: 550,
   speechLanguage: 'en-US',
   sttProvider: 'auto',
   activeSttModelPack: 'auto',
@@ -228,13 +226,13 @@ function mergeSettings(raw: Partial<KyroSettings> | null): KyroSettings {
   };
 }
 
-type ProviderKey = keyof KyroSettings['providers'];
 type SettingsPageId =
   | 'general'
   | 'models'
   | 'downloads'
   | 'voice'
   | 'stt'
+  | 'shortcuts'
   | 'logs'
   | 'system'
   | 'advanced';
@@ -250,7 +248,7 @@ const SETTINGS_NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: 'General',
     items: [
-      { id: 'general', label: 'Profile & Persona', icon: User, keywords: 'profile name persona prompt' },
+      { id: 'general', label: 'Profile & Persona', icon: User, keywords: 'profile name persona prompt notch hud popup overlay' },
     ],
   },
   {
@@ -264,7 +262,8 @@ const SETTINGS_NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     title: 'Voice & Audio',
     items: [
       { id: 'voice', label: 'Voice & TTS', icon: Volume2, keywords: 'voice tts edge piper macos speed pitch' },
-      { id: 'stt', label: 'Speech & STT', icon: Mic, keywords: 'speech stt whisper tinyasr wake word language' },
+      { id: 'stt', label: 'Speech & STT', icon: Mic, keywords: 'speech stt whisper tinyasr wake word language notch hud popup overlay' },
+      { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard, keywords: 'shortcuts hotkeys keybindings mute speaker recording assistant computer' },
     ],
   },
   {
@@ -278,16 +277,6 @@ const SETTINGS_NAV_GROUPS: { title: string; items: NavItem[] }[] = [
 ];
 
 const ALL_NAV_ITEMS = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
-
-const PROVIDER_META: Array<{ key: ProviderKey; label: string; tag: string; accent: string; showUrl?: boolean }> = [
-  { key: 'gemini', label: 'Google Gemini', tag: 'Cloud', accent: 'bg-[#EFF6FF] text-[#2563EB]' },
-  { key: 'ollama', label: 'Ollama', tag: 'Local', accent: 'bg-[#ECFDF5] text-[#059669]', showUrl: true },
-  { key: 'openai', label: 'OpenAI', tag: 'Cloud', accent: 'bg-[#F4F4F5] text-[#18181B]', showUrl: true },
-  { key: 'claude', label: 'Anthropic Claude', tag: 'Cloud', accent: 'bg-[#FEF3C7] text-[#B45309]' },
-  { key: 'groq', label: 'Groq Cloud', tag: 'Fast', accent: 'bg-[#FFF7ED] text-[#C2410C]' },
-  { key: 'deepseek', label: 'DeepSeek', tag: 'Cloud', accent: 'bg-[#ECFDF5] text-[#047857]' },
-  { key: 'custom', label: 'Custom Endpoint', tag: 'BYO API', accent: 'bg-[#F5F3FF] text-[#6D28D9]', showUrl: true },
-];
 
 const PERSONA_PRESETS: Array<{ value: string; label: string; prompt: string }> = [
   {
@@ -330,8 +319,12 @@ const MAX_LOG_OPTIONS = [
   { value: '500', label: '500 entries' },
 ];
 
-export const CustomizeView: React.FC = () => {
-  const [activePage, setActivePage] = useState<SettingsPageId>('general');
+interface CustomizeViewProps {
+  initialPage?: SettingsPageId | null;
+}
+
+export const CustomizeView: React.FC<CustomizeViewProps> = ({ initialPage }) => {
+  const [activePage, setActivePage] = useState<SettingsPageId>(initialPage || 'general');
   const [navQuery, setNavQuery] = useState('');
   const importInputRef = useRef<HTMLInputElement>(null);
 
@@ -345,7 +338,22 @@ export const CustomizeView: React.FC = () => {
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [llmTests, setLlmTests] = useState<Record<string, LLMTestResult>>({});
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
-  const [detectingOllama, setDetectingOllama] = useState(false);
+  const [connectingProvider, setConnectingProvider] = useState<string | null>(null);
+  const [connectErrors, setConnectErrors] = useState<Record<string, string>>({});
+  const [discovery, setDiscovery] = useState<DiscoveryResponse | null>(null);
+  const [discovering, setDiscovering] = useState(false);
+  const settingsRef = useRef<KyroSettings>(settings);
+  const autoFetchTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(autoFetchTimersRef.current).forEach((t) => clearTimeout(t));
+    };
+  }, []);
 
   const [availableVoices, setAvailableVoices] = useState<TTSVoiceInfo[]>([]);
   const [installedSttPacks, setInstalledSttPacks] = useState<ModelPackInfo[]>([]);
@@ -367,6 +375,15 @@ export const CustomizeView: React.FC = () => {
   const [pingResult, setPingResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const isDirty = JSON.stringify(settings) !== lastSavedSnapshot;
+
+  const savedProviders = useMemo(() => {
+    try {
+      const parsed = JSON.parse(lastSavedSnapshot) as Partial<KyroSettings>;
+      return mergeSettings(parsed).providers;
+    } catch {
+      return DEFAULT_SETTINGS.providers;
+    }
+  }, [lastSavedSnapshot]);
 
   const showToast = (msg: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ msg, type });
@@ -432,6 +449,19 @@ export const CustomizeView: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (initialPage) setActivePage(initialPage);
+  }, [initialPage]);
+
+  useEffect(() => {
+    const onOpenSection = (e: Event) => {
+      const page = (e as CustomEvent<{ page?: SettingsPageId }>)?.detail?.page;
+      if (page) setActivePage(page);
+    };
+    window.addEventListener(OPEN_SETTINGS_SECTION_EVENT, onOpenSection);
+    return () => window.removeEventListener(OPEN_SETTINGS_SECTION_EVENT, onOpenSection);
+  }, []);
+
+  useEffect(() => {
     if (activePage !== 'system') return;
     refreshSystemDiagnostics();
   }, [activePage]);
@@ -489,6 +519,143 @@ export const CustomizeView: React.FC = () => {
     }
   };
 
+  const getCustomHeaders = (): Record<string, string> | undefined => {
+    try {
+      const parsed = JSON.parse(settingsRef.current.customJsonParams || '{}');
+      if (parsed.headers && typeof parsed.headers === 'object') {
+        return parsed.headers;
+      }
+    } catch {}
+    return undefined;
+  };
+
+  const handleDiscoverEndpoints = async () => {
+    setDiscovering(true);
+    try {
+      const res = await discoverAIEndpoints();
+      setDiscovery(res);
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activePage !== 'models') return;
+    void handleDiscoverEndpoints();
+  }, [activePage]);
+
+  const handleConnectProvider = async (
+    key: ProviderKey,
+    overrides?: { apiKey?: string; baseUrl?: string; name?: string },
+    silent = false
+  ) => {
+    setConnectingProvider(key);
+    setConnectErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    const currentCfg = settingsRef.current.providers[key];
+    const effectiveKey = overrides?.apiKey !== undefined ? overrides.apiKey : currentCfg.apiKey;
+    const effectiveUrl = overrides?.baseUrl !== undefined ? overrides.baseUrl : currentCfg.baseUrl;
+
+    try {
+      const res = await fetchProviderModels({
+        provider: key,
+        api_key: effectiveKey?.trim() || undefined,
+        base_url:
+          key === 'ollama' || key === 'custom' || overrides?.baseUrl || effectiveUrl?.trim()
+            ? effectiveUrl?.trim() || undefined
+            : undefined,
+        custom_headers: getCustomHeaders(),
+      });
+
+      if (!res.ok) {
+        setConnectErrors((prev) => ({ ...prev, [key]: res.error || 'Failed to fetch models' }));
+        setSettings((prev) => ({
+          ...prev,
+          providers: {
+            ...prev.providers,
+            [key]: {
+              ...prev.providers[key],
+              ...(overrides?.baseUrl !== undefined ? { baseUrl: overrides.baseUrl } : {}),
+              ...(overrides?.apiKey !== undefined ? { apiKey: overrides.apiKey } : {}),
+              ...(key === 'custom' && overrides?.name ? { name: overrides.name } : {}),
+              connected: false,
+            },
+          },
+        }));
+        if (!silent) showToast(res.error || `Failed to connect ${key}`, 'err');
+        return;
+      }
+
+      if (key === 'ollama') {
+        setOllamaModels(res.models.map((m) => m.id));
+      }
+
+      const prevCfg = settingsRef.current.providers[key];
+      const existingEnabled = Array.isArray(prevCfg.enabledModels) ? prevCfg.enabledModels : [];
+      const fetchedIds = new Set(res.models.map((m) => m.id));
+      let nextEnabled = existingEnabled.filter((id) => fetchedIds.has(id));
+      if (nextEnabled.length === 0 && res.models.length > 0) {
+        const freeModels = res.models.filter((m) => m.free).slice(0, 3).map((m) => m.id);
+        const seed = new Set<string>(freeModels.length > 0 ? freeModels : [res.models[0].id]);
+        if (prevCfg.model && fetchedIds.has(prevCfg.model)) seed.add(prevCfg.model);
+        nextEnabled = Array.from(seed);
+      }
+
+      const nextDefaultModel =
+        prevCfg.model && fetchedIds.has(prevCfg.model)
+          ? prevCfg.model
+          : nextEnabled[0] || res.models[0]?.id || prevCfg.model;
+
+      const updated: KyroSettings = {
+        ...settingsRef.current,
+        providers: {
+          ...settingsRef.current.providers,
+          [key]: {
+            ...prevCfg,
+            ...(overrides?.baseUrl !== undefined ? { baseUrl: overrides.baseUrl } : {}),
+            ...(overrides?.apiKey !== undefined ? { apiKey: overrides.apiKey } : {}),
+            ...(key === 'custom' && overrides?.name ? { name: overrides.name } : {}),
+            model: nextDefaultModel,
+            fetchedModels: res.models,
+            enabledModels: nextEnabled,
+            connected: true,
+          },
+        },
+      };
+      commitSettings(
+        updated,
+        silent
+          ? `Found ${res.models.length} models (${res.free_count} free)`
+          : `Connected · ${res.models.length} models (${res.free_count} free)`
+      );
+    } finally {
+      setConnectingProvider((curr) => (curr === key ? null : curr));
+    }
+  };
+
+  const scheduleAutoFetch = (key: ProviderKey, patch: Partial<ProviderConfig & { name?: string }>) => {
+    const existing = autoFetchTimersRef.current[key];
+    if (existing) clearTimeout(existing);
+
+    const nextKey = patch.apiKey !== undefined ? patch.apiKey : settingsRef.current.providers[key].apiKey;
+    const nextUrl = patch.baseUrl !== undefined ? patch.baseUrl : settingsRef.current.providers[key].baseUrl;
+
+    const shouldFetch =
+      (patch.apiKey !== undefined && nextKey.trim().length >= 10) ||
+      (patch.baseUrl !== undefined &&
+        /^https?:\/\/.+/.test(nextUrl.trim()) &&
+        (key === 'ollama' || key === 'custom' || nextKey.trim().length >= 10));
+
+    if (!shouldFetch) return;
+    autoFetchTimersRef.current[key] = setTimeout(() => {
+      void handleConnectProvider(key, { apiKey: nextKey, baseUrl: nextUrl }, true);
+    }, 700);
+  };
+
   const updateProvider = (key: ProviderKey, patch: Partial<ProviderConfig & { name?: string }>) => {
     setSettings((prev) => ({
       ...prev,
@@ -497,6 +664,113 @@ export const CustomizeView: React.FC = () => {
         [key]: { ...prev.providers[key], ...patch },
       },
     }));
+    if (patch.apiKey !== undefined || patch.baseUrl !== undefined) {
+      scheduleAutoFetch(key, patch);
+    }
+  };
+
+  const handleToggleEnabledModel = (key: ProviderKey, modelId: string) => {
+    setSettings((prev) => {
+      const cfg = prev.providers[key];
+      const current = Array.isArray(cfg.enabledModels) ? cfg.enabledModels : [];
+      const exists = current.includes(modelId);
+      const nextEnabled = exists ? current.filter((id) => id !== modelId) : [...current, modelId];
+      const nextModel =
+        !exists && (!cfg.model || current.length === 0)
+          ? modelId
+          : exists && cfg.model === modelId
+            ? nextEnabled[0] || cfg.model
+            : cfg.model;
+      return {
+        ...prev,
+        providers: {
+          ...prev.providers,
+          [key]: {
+            ...cfg,
+            enabledModels: nextEnabled,
+            model: nextModel,
+          },
+        },
+      };
+    });
+  };
+
+  const handleRevertProvider = (key: ProviderKey) => {
+    setSettings((prev) => ({
+      ...prev,
+      providers: {
+        ...prev.providers,
+        [key]: { ...savedProviders[key] },
+      },
+    }));
+    showToast('Reverted unsaved changes', 'ok');
+  };
+
+  const handleSaveProviderSettings = (providerLabel: string) => {
+    commitSettings(settings, `Saved ${providerLabel} settings`);
+  };
+
+  const handleUseDiscoveredEndpoint = (ep: DiscoveredEndpoint): ProviderKey => {
+    const targetKey = (
+      ['ollama', 'openai', 'claude', 'gemini', 'groq', 'deepseek', 'custom'].includes(ep.provider)
+        ? ep.provider
+        : 'custom'
+    ) as ProviderKey;
+
+    if (ep.local && ep.models.length > 0) {
+      const enabledIds = ep.models.slice(0, 6).map((m) => m.id);
+      const next: KyroSettings = {
+        ...settingsRef.current,
+        activeProvider: targetKey,
+        providers: {
+          ...settingsRef.current.providers,
+          [targetKey]: {
+            ...settingsRef.current.providers[targetKey],
+            ...(targetKey === 'custom' ? { name: ep.name } : {}),
+            baseUrl: ep.base_url,
+            model: enabledIds[0],
+            fetchedModels: ep.models,
+            enabledModels: enabledIds,
+            connected: true,
+          },
+        },
+      };
+      commitSettings(next, `Connected ${ep.name} (${ep.models.length} local models)`);
+      if (targetKey === 'ollama') setOllamaModels(ep.models.map((m) => m.id));
+      return targetKey;
+    }
+
+    const patch: Partial<ProviderConfig & { name?: string }> = { baseUrl: ep.base_url };
+    if (targetKey === 'custom') {
+      patch.name = ep.name;
+    }
+    updateProvider(targetKey, patch);
+
+    const hasKey = Boolean(settingsRef.current.providers[targetKey].apiKey?.trim());
+    if (ep.local || ep.available || hasKey) {
+      void handleConnectProvider(targetKey, { baseUrl: ep.base_url, name: ep.name });
+    } else {
+      showToast(`Configured ${ep.name} — paste API key to auto-fetch models`, 'ok');
+    }
+    return targetKey;
+  };
+
+  const handleDismissConnectError = (key: ProviderKey) => {
+    setConnectErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const handleDismissTestResult = (key: ProviderKey) => {
+    setLlmTests((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   };
 
   const handleTestLLM = async (key: ProviderKey) => {
@@ -525,23 +799,6 @@ export const CustomizeView: React.FC = () => {
       }
     } finally {
       setTestingProvider(null);
-    }
-  };
-
-  const handleDetectOllama = async () => {
-    setDetectingOllama(true);
-    try {
-      const res = await getOllamaModels(settings.providers.ollama.baseUrl);
-      setOllamaModels(res.models);
-      if (!res.available) {
-        showToast('Ollama not running at URL', 'err');
-      } else if (res.models.length === 0) {
-        showToast('Ollama online, no models pulled', 'err');
-      } else {
-        showToast(`Found ${res.models.length} local model(s)`, 'ok');
-      }
-    } finally {
-      setDetectingOllama(false);
     }
   };
 
@@ -673,6 +930,7 @@ export const CustomizeView: React.FC = () => {
     { value: 'auto', label: 'Auto (Custom → Piper → Edge → macOS)' },
     { value: 'edge_tts', label: 'Edge-TTS (Free Online, HI/EN)' },
     { value: 'piper', label: 'Piper (Local Offline)' },
+    { value: 'mithi', label: 'Mithi (Local Offline, 11 Indic + EN)' },
     { value: 'macos_say', label: 'macOS Built-in (Offline)' },
     { value: 'custom', label: 'Custom TTS URL' },
   ];
@@ -702,26 +960,35 @@ export const CustomizeView: React.FC = () => {
   const voiceOptions = engineVoices.map((v) => ({
     value: v.id,
     label: v.name,
-    badge: v.provider === 'piper' ? 'Local' : v.provider === 'macos_say' ? 'macOS' : v.accent,
+    badge:
+      v.provider === 'piper'
+        ? 'Local'
+        : v.provider === 'mithi'
+          ? 'Mithi'
+          : v.provider === 'macos_say'
+            ? 'macOS'
+            : v.accent,
   }));
 
   const handleTtsEngineChange = (nextEngine: KyroSettings['ttsProvider']) => {
-    const matching = filteredVoicesForEngine(nextEngine);
-    const currentStillValid = matching.some((v) => v.id === settings.selectedVoice);
-    const nextVoice =
-      nextEngine === 'custom'
-        ? settings.selectedVoice
-        : currentStillValid || matching.length === 0
-          ? settings.selectedVoice
-          : matching[0].id;
-    const isHindiVoice =
-      nextVoice.startsWith('hi-IN') || nextVoice.startsWith('hi_IN') || nextVoice === 'Lekha';
-    if (isHindiVoice && !testSpeechText.includes('कायरो')) {
-      setTestSpeechText('नमस्ते! मैं कायरो हूँ, आपका पर्सनल एआई असिस्टेंट।');
-    } else if (!isHindiVoice && testSpeechText.includes('कायरो')) {
-      setTestSpeechText('Hello! Kyro neural voice engine is ready.');
-    }
-    setSettings({ ...settings, ttsProvider: nextEngine, selectedVoice: nextVoice });
+    setSettings((prev) => {
+      const matching = filteredVoicesForEngine(nextEngine);
+      const currentStillValid = matching.some((v) => v.id === prev.selectedVoice);
+      const nextVoice =
+        nextEngine === 'custom'
+          ? prev.selectedVoice
+          : currentStillValid || matching.length === 0
+            ? prev.selectedVoice
+            : matching[0].id;
+      const isHindiVoice =
+        nextVoice.startsWith('hi-IN') || nextVoice.startsWith('hi_IN') || nextVoice === 'Lekha';
+      if (isHindiVoice && !testSpeechText.includes('कायरो')) {
+        setTestSpeechText('नमस्ते! मैं कायरो हूँ, आपका पर्सनल एआई असिस्टेंट।');
+      } else if (!isHindiVoice && testSpeechText.includes('कायरो')) {
+        setTestSpeechText('Hello! Kyro neural voice engine is ready.');
+      }
+      return { ...prev, ttsProvider: nextEngine, selectedVoice: nextVoice };
+    });
   };
 
   const handleVoiceChange = (nextVoice: string) => {
@@ -732,7 +999,7 @@ export const CustomizeView: React.FC = () => {
     } else if (!isHindiVoice && testSpeechText.includes('कायरो')) {
       setTestSpeechText('Hello! Kyro neural voice engine is ready.');
     }
-    setSettings({ ...settings, selectedVoice: nextVoice });
+    setSettings((prev) => ({ ...prev, selectedVoice: nextVoice }));
   };
 
   const ttsEngineBadge =
@@ -740,6 +1007,8 @@ export const CustomizeView: React.FC = () => {
       ? { text: 'Online · 0 MB', cls: 'bg-[#EFF6FF] text-[#2563EB] border-[#DBEAFE]' }
       : settings.ttsProvider === 'piper'
         ? { text: 'Offline · Local', cls: 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]' }
+        : settings.ttsProvider === 'mithi'
+          ? { text: 'Offline · 11 Langs', cls: 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]' }
         : settings.ttsProvider === 'macos_say'
           ? { text: 'Offline · macOS', cls: 'bg-[#FAF6F0] text-[#B45309] border-[#FDE68A]' }
           : settings.ttsProvider === 'custom'
@@ -953,6 +1222,28 @@ export const CustomizeView: React.FC = () => {
                       ]}
                     />
                   </div>
+                  <div className="pt-3 border-t border-[#F4EFEA] flex items-center justify-between gap-4">
+                    <Checkbox
+                      checked={settings.notchHudEnabled !== false}
+                      onChange={(checked) =>
+                        commitSettings(
+                          { ...settings, notchHudEnabled: checked },
+                          checked ? 'Notch HUD enabled' : 'Notch HUD disabled'
+                        )
+                      }
+                      label="Floating Notch HUD (when app is hidden)"
+                      variant="switch"
+                    />
+                    <span
+                      className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border shrink-0 ${
+                        settings.notchHudEnabled !== false
+                          ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                          : 'bg-[#FAF7F2] text-[#71717A] border-[#EAE4DB]'
+                      }`}
+                    >
+                      {settings.notchHudEnabled !== false ? 'Enabled' : 'Off'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="bg-[#FFFFFF] border border-[#EAE4DB] rounded-2xl p-6 shadow-card space-y-4">
@@ -991,175 +1282,33 @@ export const CustomizeView: React.FC = () => {
               </div>
             )}
 
-            {/* LLM Providers — Full-Width 2-Column Grid (No Top Banner Strip) */}
+            {/* LLM Providers — Clean Monochrome Dropdown & Checklist UI */}
             {activePage === 'models' && (
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                {PROVIDER_META.map(({ key, label, tag, accent, showUrl }) => {
-                  const cfg = settings.providers[key];
-                  const isDefault = settings.activeProvider === key;
-                  const testRes = llmTests[key];
-
-                  return (
-                    <div
-                      key={key}
-                      className={`bg-[#FFFFFF] border rounded-2xl p-5 shadow-card space-y-3.5 transition-colors ${
-                        key === 'custom' ? 'xl:col-span-2' : ''
-                      } ${
-                        isDefault
-                          ? 'border-[#D97706]/60 ring-1 ring-[#D97706]/15'
-                          : 'border-[#EAE4DB] hover:border-[#DDD5C8]'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F4EFEA]">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-[#18181B]">{label}</span>
-                          <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${accent}`}>
-                            {tag}
-                          </span>
-                          {isDefault && (
-                            <span className="text-[10px] font-bold bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] px-2 py-0.5 rounded-full flex items-center gap-1">
-                              <Check className="w-3 h-3" /> Default
-                            </span>
-                          )}
-                          {isDefault &&
-                            key !== 'ollama' &&
-                            key !== 'custom' &&
-                            !cfg.apiKey.trim() && (
-                              <span
-                                className="text-[10px] font-semibold bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] px-2 py-0.5 rounded-full"
-                                title="No UI API key set — backend falls back unless configured in .env"
-                              >
-                                Key needed unless in .env
-                              </span>
-                            )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          {key === 'ollama' && (
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              loading={detectingOllama}
-                              onClick={handleDetectOllama}
-                              icon={<RefreshCw className="w-3 h-3" />}
-                            >
-                              Detect
-                            </Button>
-                          )}
-                          {!isDefault && (
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              onClick={() =>
-                                commitSettings(
-                                  { ...settings, activeProvider: key },
-                                  `Default: ${label}`
-                                )
-                              }
-                            >
-                              Use
-                            </Button>
-                          )}
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            loading={testingProvider === key}
-                            onClick={() => handleTestLLM(key)}
-                            icon={<FlaskConical className="w-3 h-3" />}
-                          >
-                            Test
-                          </Button>
-                        </div>
-                      </div>
-
-                      <div
-                        className={`grid grid-cols-1 gap-3 ${
-                          key === 'custom' ? 'md:grid-cols-4' : 'md:grid-cols-2'
-                        }`}
-                      >
-                        {showUrl && (
-                          <Input
-                            size="sm"
-                            label="Base URL"
-                            value={cfg.baseUrl}
-                            onChange={(e) => updateProvider(key, { baseUrl: e.target.value })}
-                          />
-                        )}
-                        {key !== 'ollama' && (
-                          <Input
-                            size="sm"
-                            label="API Key"
-                            isPassword
-                            value={cfg.apiKey}
-                            onChange={(e) => updateProvider(key, { apiKey: e.target.value })}
-                            placeholder={key === 'custom' ? 'Optional' : 'Required'}
-                          />
-                        )}
-                        {key === 'ollama' && ollamaModels.length > 0 ? (
-                          <Dropdown
-                            size="sm"
-                            label="Local Model"
-                            value={cfg.model}
-                            onChange={(val) => updateProvider('ollama', { model: val })}
-                            options={ollamaModels.map((m) => ({ value: m, label: m }))}
-                          />
-                        ) : (
-                          <Input
-                            size="sm"
-                            label="Model"
-                            value={cfg.model}
-                            onChange={(e) => updateProvider(key, { model: e.target.value })}
-                          />
-                        )}
-                        <div className="grid grid-cols-2 gap-2">
-                          <Input
-                            size="sm"
-                            label="Temp"
-                            type="number"
-                            min={0}
-                            max={1.5}
-                            step={0.1}
-                            value={cfg.temperature}
-                            onChange={(e) =>
-                              updateProvider(key, {
-                                temperature: parseFloat(e.target.value) || 0,
-                              })
-                            }
-                          />
-                          <Input
-                            size="sm"
-                            label="Max Tokens"
-                            type="number"
-                            min={64}
-                            max={32768}
-                            step={128}
-                            value={cfg.maxTokens}
-                            onChange={(e) =>
-                              updateProvider(key, {
-                                maxTokens: parseInt(e.target.value, 10) || 1024,
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      {testRes && (
-                        <div
-                          className={`px-3 py-1.5 rounded-lg text-[11px] font-mono ${
-                            testRes.ok
-                              ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
-                              : 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
-                          }`}
-                        >
-                          {testRes.ok
-                            ? `✓ ${testRes.latency_ms}ms · "${testRes.reply || 'OK'}"`
-                            : `✗ ${testRes.error || 'Failed'}`}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              <LLMProvidersTab
+                activeProvider={settings.activeProvider}
+                providers={settings.providers}
+                savedProviders={savedProviders}
+                ollamaModels={ollamaModels}
+                discovery={discovery}
+                discovering={discovering}
+                connectingProvider={connectingProvider}
+                connectErrors={connectErrors}
+                testingProvider={testingProvider}
+                llmTests={llmTests}
+                onDiscover={() => void handleDiscoverEndpoints()}
+                onConnectProvider={(key) => void handleConnectProvider(key)}
+                onTestProvider={(key) => void handleTestLLM(key)}
+                onSetDefaultProvider={(key, label) =>
+                  commitSettings({ ...settings, activeProvider: key }, `Default: ${label}`)
+                }
+                onUpdateProvider={updateProvider}
+                onToggleEnabledModel={handleToggleEnabledModel}
+                onUseDiscoveredEndpoint={handleUseDiscoveredEndpoint}
+                onSaveChanges={handleSaveProviderSettings}
+                onRevertProvider={handleRevertProvider}
+                onDismissConnectError={handleDismissConnectError}
+                onDismissTestResult={handleDismissTestResult}
+              />
             )}
 
             {/* Local Models */}
@@ -1174,9 +1323,13 @@ export const CustomizeView: React.FC = () => {
                     `Active STT: ${packId}`
                   )
                 }
-                onSelectTtsVoice={(modelRef) =>
+                onSelectTtsVoice={(modelRef, engine = 'piper') =>
                   commitSettings(
-                    { ...settings, ttsProvider: 'piper', selectedVoice: modelRef },
+                    {
+                      ...settings,
+                      ttsProvider: engine,
+                      selectedVoice: engine === 'mithi' ? `${modelRef}:charvi` : modelRef,
+                    },
                     `Active TTS: ${modelRef}`
                   )
                 }
@@ -1202,7 +1355,7 @@ export const CustomizeView: React.FC = () => {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
                     <Dropdown
                       size="sm"
                       label="TTS Engine"
@@ -1471,9 +1624,9 @@ export const CustomizeView: React.FC = () => {
                     </div>
                     <input
                       type="range"
-                      min="500"
+                      min="350"
                       max="2000"
-                      step="100"
+                      step="50"
                       value={settings.silenceTimeoutMs}
                       onChange={(e) =>
                         setSettings({
@@ -1485,16 +1638,34 @@ export const CustomizeView: React.FC = () => {
                     />
                   </div>
 
-                  <div className="pt-3 border-t border-[#F4EFEA] flex items-center justify-between gap-4">
-                    <Checkbox
-                      checked={settings.autoListen}
-                      onChange={(checked) => setSettings({ ...settings, autoListen: checked })}
-                      label="Continuous listening"
-                      variant="switch"
-                    />
-                    <kbd className="px-2.5 py-1 rounded-lg bg-[#FAF7F2] border border-[#EAE4DB] text-[10px] font-mono text-[#52525B]">
-                      ⌘K Spotlight
-                    </kbd>
+                  <div className="pt-3 border-t border-[#F4EFEA] flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex flex-wrap items-center gap-5">
+                      <Checkbox
+                        checked={settings.autoListen}
+                        onChange={(checked) => setSettings({ ...settings, autoListen: checked })}
+                        label="Continuous listening"
+                        variant="switch"
+                      />
+                      <Checkbox
+                        checked={settings.notchHudEnabled !== false}
+                        onChange={(checked) =>
+                          commitSettings(
+                            { ...settings, notchHudEnabled: checked },
+                            checked ? 'Notch HUD enabled' : 'Notch HUD disabled'
+                          )
+                        }
+                        label="Floating Notch HUD"
+                        variant="switch"
+                      />
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => setActivePage('shortcuts')}
+                      icon={<Keyboard className="w-3 h-3" />}
+                    >
+                      Shortcuts
+                    </Button>
                   </div>
                 </div>
 
@@ -1551,6 +1722,9 @@ export const CustomizeView: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {/* Keyboard & Custom Shortcuts */}
+            {activePage === 'shortcuts' && <ShortcutsTab />}
 
             {/* Activity Logs */}
             {activePage === 'logs' && <ActivityLogsTab />}
@@ -1628,38 +1802,12 @@ export const CustomizeView: React.FC = () => {
                       variant="secondary"
                       size="xs"
                       onClick={() => {
-                        const api = (window as any).electronAPI;
-                        const home = getTopCursorAnchorScreenPoint();
-                        const stylePayload = {
-                          cursorStyle: settings.cursorStyle,
-                          customCursorUrl: settings.customCursorUrl,
-                          cursorHotspotX: settings.cursorHotspotX,
-                          cursorHotspotY: settings.cursorHotspotY,
-                        };
-                        api?.send?.('kyro:cursor-update', {
-                          x: home.x,
-                          y: home.y,
-                          label: '',
-                          ...stylePayload,
-                        });
-                        setTimeout(() => {
-                          api?.send?.('kyro:cursor-update', {
-                            x: Math.round((window.screen.width || 1440) * 0.55),
-                            y: Math.round((window.screen.height || 900) * 0.45),
-                            clicking: true,
-                            label: 'Previewing cursor',
-                            ...stylePayload,
-                          });
-                        }, 90);
-                        setTimeout(() => {
-                          api?.send?.('kyro:cursor-update', {
-                            x: home.x,
-                            y: home.y,
-                            label: '',
-                            ...stylePayload,
-                          });
-                          setTimeout(() => hideOverlayCursor(), 260);
-                        }, 1600);
+                        void moveComputerCursor(
+                          Math.round((window.screen.width || 1440) * 0.55),
+                          Math.round((window.screen.height || 900) * 0.45),
+                          'Previewing cursor',
+                          false
+                        );
                         showToast('Previewing cursor overlay', 'ok');
                       }}
                       icon={<Play className="w-3 h-3" />}
@@ -2206,7 +2354,13 @@ export const CustomizeView: React.FC = () => {
         onClose={() => setIsVoicePickerOpen(false)}
         voices={availableVoices}
         selectedVoiceId={settings.selectedVoice}
+        selectedEngine={settings.ttsProvider}
+        onSelectEngine={(eng) => handleTtsEngineChange(eng)}
         onSelectVoice={(voiceId) => handleVoiceChange(voiceId)}
+        onOpenLocalModels={() => {
+          setIsVoicePickerOpen(false);
+          setActivePage('downloads');
+        }}
       />
     </div>
   );

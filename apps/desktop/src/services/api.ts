@@ -11,6 +11,31 @@ export type { ProviderInfo };
 export const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8000/api';
 export const SETTINGS_STORAGE_KEY = 'kyro_custom_settings';
 export const SETTINGS_UPDATED_EVENT = 'kyro-settings-updated';
+export const OPEN_SETTINGS_SECTION_EVENT = 'kyro:open-settings-section';
+export type SettingsSectionTarget =
+  | 'general'
+  | 'models'
+  | 'downloads'
+  | 'voice'
+  | 'stt'
+  | 'shortcuts'
+  | 'logs'
+  | 'system'
+  | 'advanced';
+
+export function openSettingsSection(page: SettingsSectionTarget): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_SECTION_EVENT, { detail: { page } }));
+  }
+}
+export const CHAT_DICTATION_STATE_EVENT = 'kyro:chat-dictation-state';
+
+export function notifyChatDictationState(active: boolean): void {
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __kyroChatDictationActive?: boolean }).__kyroChatDictationActive = active;
+    window.dispatchEvent(new CustomEvent(CHAT_DICTATION_STATE_EVENT, { detail: { active } }));
+  }
+}
 export const CHAT_SESSIONS_STORAGE_KEY = 'kyro_chat_sessions';
 export const CHAT_SESSIONS_CLEARED_EVENT = 'kyro-sessions-cleared';
 const LEGACY_SETTINGS_STORAGE_KEY = 'kyro_settings';
@@ -34,11 +59,23 @@ async function fetchWithTimeout(
   timeoutMs = getRequestTimeoutMs()
 ): Promise<Response> {
   const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: init.signal || controller.signal });
+    return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -135,12 +172,14 @@ export async function getAIProviders(): Promise<ProviderInfo[]> {
 export async function executeCommand(
   text: string,
   provider?: string,
-  skipAiGeneration = false
+  skipAiGeneration = false,
+  signal?: AbortSignal
 ): Promise<CommandResult> {
   const response = await fetchWithTimeout(`${getApiBaseUrl()}/commands/execute`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, provider, skip_ai_generation: skipAiGeneration }),
+    signal,
   });
   if (!response.ok) {
     throw new Error(`Command execution failed: ${response.status}`);
@@ -150,18 +189,59 @@ export async function executeCommand(
 
 export async function sendChatMessage(
   message: string,
-  provider?: string
+  provider?: string,
+  signal?: AbortSignal,
+  options?: ChatStreamOptions
 ): Promise<{ reply: string; provider: string; conversation_id: string; status: string }> {
   const overrides = buildChatRequestOverrides(provider);
+  const extra: Record<string, any> = {};
+  if (options?.voiceMode !== undefined) extra.voice_mode = options.voiceMode;
+  if (options?.numCtx !== undefined) extra.num_ctx = options.numCtx;
+  if (options?.think !== undefined) extra.think = options.think;
+  if (options?.keepAlive) extra.keep_alive = options.keepAlive;
   const response = await fetchWithTimeout(`${getApiBaseUrl()}/chat/send`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, provider, ...overrides }),
+    body: JSON.stringify({ message, provider, ...overrides, ...extra }),
+    signal,
   });
   if (!response.ok) {
     throw new Error(`Chat request failed: ${response.status}`);
   }
   return response.json();
+}
+
+export async function warmupLocalLLM(provider = 'ollama'): Promise<boolean> {
+  try {
+    const stored = loadStoredSettings();
+    const provCfg = stored?.providers?.[provider];
+    const response = await fetchWithTimeout(
+      `${getApiBaseUrl()}/chat/warmup`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider,
+          model: provCfg?.model || undefined,
+          base_url: provider === 'ollama' ? provCfg?.baseUrl || undefined : undefined,
+          keep_alive: '15m',
+        }),
+      },
+      5000
+    );
+    if (!response.ok) return false;
+    const data = await response.json();
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export interface ChatStreamOptions {
+  voiceMode?: boolean;
+  numCtx?: number;
+  think?: boolean;
+  keepAlive?: string;
 }
 
 export interface StreamMeta {
@@ -178,30 +258,43 @@ export async function streamChatMessage(
   onChunk: (chunk: string) => void,
   onDone: () => void,
   onError: (err: Error) => void,
-  onMeta?: (meta: StreamMeta) => void
+  onMeta?: (meta: StreamMeta) => void,
+  signal?: AbortSignal,
+  options?: ChatStreamOptions
 ): Promise<void> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
     const stored = loadStoredSettings();
     if (stored?.streamResponses === false) {
       const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
-      const res = await sendChatMessage(lastUserMsg, provider);
+      const res = await sendChatMessage(lastUserMsg, provider, signal, options);
+      if (signal?.aborted) {
+        onDone();
+        return;
+      }
       if (res.reply) onChunk(res.reply);
       onDone();
       return;
     }
 
     const overrides = buildChatRequestOverrides(provider);
+    const extra: Record<string, any> = {};
+    if (options?.voiceMode !== undefined) extra.voice_mode = options.voiceMode;
+    if (options?.numCtx !== undefined) extra.num_ctx = options.numCtx;
+    if (options?.think !== undefined) extra.think = options.think;
+    if (options?.keepAlive) extra.keep_alive = options.keepAlive;
     const response = await fetchWithTimeout(`${getApiBaseUrl()}/chat/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages, provider, ...overrides }),
+      body: JSON.stringify({ messages, provider, ...overrides, ...extra }),
+      signal,
     });
 
     if (!response.ok) {
       throw new Error(`Stream request failed: ${response.statusText}`);
     }
 
-    const reader = response.body?.getReader();
+    reader = response.body?.getReader();
     if (!reader) {
       throw new Error('ReadableStream not supported in response body');
     }
@@ -248,6 +341,13 @@ export async function streamChatMessage(
     };
 
     while (true) {
+      if (signal?.aborted) {
+        try {
+          await reader.cancel();
+        } catch {}
+        finishOnce();
+        return;
+      }
       const { done, value } = await reader.read();
       if (done) break;
 
@@ -259,11 +359,18 @@ export async function streamChatMessage(
         processEvent(evt);
       }
     }
-    if (buffer.trim()) {
+    if (buffer.trim() && !signal?.aborted) {
       processEvent(buffer);
     }
     finishOnce();
   } catch (err: any) {
+    if (signal?.aborted || err?.name === 'AbortError') {
+      try {
+        await reader?.cancel();
+      } catch {}
+      onDone();
+      return;
+    }
     onError(err);
   }
 }
@@ -346,11 +453,25 @@ export async function synthesizeSpeechAudio(
   return res.blob;
 }
 
+export interface TranscribeOptions {
+  mode?: 'default' | 'live_multilingual';
+  isPartial?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
 export async function transcribeAudio(
   audioBlob: Blob,
   providerOverride?: string,
-  languageOverride?: string
-): Promise<{ text: string; message?: string; engine?: string; latency_ms?: number }> {
+  languageOverride?: string,
+  options?: TranscribeOptions
+): Promise<{
+  text: string;
+  message?: string;
+  engine?: string;
+  language?: string;
+  latency_ms?: number;
+}> {
   try {
     const parsed = loadStoredSettings();
     const groqKey = parsed?.providers?.groq?.apiKey || '';
@@ -368,6 +489,12 @@ export async function transcribeAudio(
       'X-STT-Provider': sttProvider,
       'X-STT-Language': sttLanguage,
     };
+    if (options?.mode) {
+      headers['X-STT-Mode'] = options.mode;
+    }
+    if (options?.isPartial) {
+      headers['X-STT-Partial'] = '1';
+    }
     if (activeSttModelPack && activeSttModelPack !== 'auto') {
       headers['X-STT-Model-Pack'] = activeSttModelPack;
     }
@@ -378,11 +505,17 @@ export async function transcribeAudio(
     if (customSttKey) headers['X-Custom-STT-Key'] = customSttKey;
     if (customSttModel) headers['X-Custom-STT-Model'] = customSttModel;
 
-    const response = await fetchWithTimeout(`${getApiBaseUrl()}/voice/transcribe`, {
-      method: 'POST',
-      headers,
-      body: audioBlob,
-    });
+    const timeoutMs = options?.timeoutMs ?? (options?.isPartial ? 7000 : 15000);
+    const response = await fetchWithTimeout(
+      `${getApiBaseUrl()}/voice/transcribe`,
+      {
+        method: 'POST',
+        headers,
+        body: audioBlob,
+        signal: options?.signal,
+      },
+      timeoutMs
+    );
 
     if (!response.ok) return { text: '' };
     const data = await response.json();
@@ -390,9 +523,13 @@ export async function transcribeAudio(
       text: data.text || '',
       message: data.message,
       engine: data.engine,
+      language: data.language,
       latency_ms: data.latency_ms,
     };
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.name === 'AbortError' || options?.signal?.aborted) {
+      return { text: '' };
+    }
     console.warn('[Voice API] Audio transcription request error:', err);
     return { text: '' };
   }
@@ -402,7 +539,7 @@ export interface ModelPackInfo {
   id: string;
   name: string;
   category: 'stt' | 'tts' | 'vad';
-  engine: 'tinyasr' | 'piper' | 'custom';
+  engine: 'tinyasr' | 'piper' | 'mithi' | 'custom';
   model_ref: string;
   language: string;
   size_bytes: number;
@@ -426,7 +563,7 @@ export interface ModelPackInfo {
 export interface CreateCustomModelPayload {
   name: string;
   category: 'stt' | 'tts' | 'vad';
-  engine: 'tinyasr' | 'piper' | 'custom';
+  engine: 'tinyasr' | 'piper' | 'mithi' | 'custom';
   language?: string;
   model_ref?: string;
   description?: string;
@@ -481,6 +618,76 @@ export interface LLMTestResult {
   available_models?: string[];
 }
 
+export interface DiscoveredModel {
+  id: string;
+  name: string;
+  tier: 'local' | 'free' | 'paid';
+  free: boolean;
+  context_length?: number;
+}
+
+export interface FetchProviderModelsResult {
+  ok: boolean;
+  provider: string;
+  connected: boolean;
+  models: DiscoveredModel[];
+  free_count: number;
+  paid_count: number;
+  error?: string | null;
+}
+
+export interface DiscoveredEndpoint {
+  id: string;
+  name: string;
+  provider: string;
+  base_url: string;
+  available: boolean;
+  free_tier: boolean;
+  local: boolean;
+  models: DiscoveredModel[];
+  note: string;
+  requires_key: boolean;
+}
+
+export interface DiscoveryResponse {
+  local_services: DiscoveredEndpoint[];
+  env_configured: Record<string, boolean>;
+  suggestions: DiscoveredEndpoint[];
+}
+
+export async function fetchProviderModels(payload: {
+  provider: string;
+  api_key?: string;
+  base_url?: string;
+  custom_headers?: Record<string, string>;
+}): Promise<FetchProviderModelsResult> {
+  const response = await fetchWithTimeout(`${getApiBaseUrl()}/chat/models/fetch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }, 12000);
+  if (!response.ok) {
+    return {
+      ok: false,
+      provider: payload.provider,
+      connected: false,
+      models: [],
+      free_count: 0,
+      paid_count: 0,
+      error: `HTTP ${response.status}`,
+    };
+  }
+  return response.json();
+}
+
+export async function discoverAIEndpoints(): Promise<DiscoveryResponse> {
+  const response = await fetchWithTimeout(`${getApiBaseUrl()}/chat/discover`, {}, 8000);
+  if (!response.ok) {
+    return { local_services: [], env_configured: {}, suggestions: [] };
+  }
+  return response.json();
+}
+
 export async function getOllamaModels(
   baseUrl?: string
 ): Promise<{ available: boolean; base_url: string; models: string[] }> {
@@ -520,7 +727,7 @@ export async function testLLMProvider(payload: {
 export interface ModelsListResponse {
   models: ModelPackInfo[];
   installed_total_mb: number;
-  engines: { tinyasr: boolean; piper: boolean; ffmpeg: boolean };
+  engines: { tinyasr: boolean; piper: boolean; mithi?: boolean; ffmpeg: boolean };
 }
 
 export async function getModelPacks(): Promise<ModelsListResponse> {

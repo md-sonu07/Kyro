@@ -44,6 +44,11 @@ export interface ChatSession {
   updatedAt: number;
   provider?: string;
   mode?: 'chat' | 'voice';
+  pinned?: boolean;
+  unread?: boolean;
+  archived?: boolean;
+  projectId?: string;
+  projectName?: string;
 }
 
 export interface CommandResult {

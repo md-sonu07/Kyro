@@ -68,7 +68,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
           type="button"
           onClick={handleCopy}
           title={copied ? 'Copied' : 'Copy'}
-          className={`p-1.5 rounded-lg text-[#8E887F] hover:text-[#18181B] hover:bg-[#EFE9DF]/80 transition-all cursor-pointer select-none ${
+          className={`p-1.5 rounded-lg text-[#8E887F] hover:text-[#18181B] hover:bg-[#EFE9DF]/80 dark:hover:text-[#ECECEC] dark:hover:bg-[#2A2A2A] transition-all cursor-pointer select-none ${
             copied
               ? 'opacity-100 text-[#059669]'
               : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
@@ -76,7 +76,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
         >
           {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
         </button>
-        <div className="w-fit max-w-[75%] bg-[#EAE2D5] dark:bg-[#2F2F2F] text-[#18181B] dark:text-[#ECECEC] rounded-[20px] px-4 py-2 text-[14px] leading-relaxed whitespace-pre-wrap break-words select-text">
+        <div className="w-fit max-w-[75%] bg-[#EFEAE2]/90 dark:bg-[#262626] border border-[#E5DFD5]/70 dark:border-[#303030] text-[#18181B] dark:text-[#ECECEC] rounded-[20px] px-4 py-2 text-[14px] leading-relaxed whitespace-pre-wrap break-words select-text">
           {content}
         </div>
       </div>
@@ -110,18 +110,18 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
         intentType !== 'AI_QUERY' &&
         intentType !== 'GREETING' &&
         intentType !== 'UNKNOWN' && (
-        <div className="inline-flex flex-wrap items-center gap-2 mb-2 px-2.5 py-1 rounded-lg bg-[#FAF6F0] border border-[#EAE4DB] text-[11px] select-none">
-          <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-[#B45309]">
+        <div className="inline-flex flex-wrap items-center gap-2 mb-2 px-2.5 py-1 rounded-lg bg-[#FAF6F0] dark:bg-[#1E1E1E] border border-[#EAE4DB] dark:border-[#2E2E2E] text-[11px] select-none">
+          <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-[#B45309] dark:text-[#FBBF24]">
             <Zap className="w-3 h-3" />
             {intentType.replace(/_/g, ' ')}
           </span>
           {actionExecuted && (
-            <span className="font-mono text-[11px] text-[#52525B] truncate max-w-xs">
+            <span className="font-mono text-[11px] text-[#52525B] dark:text-[#A3A3A3] truncate max-w-xs">
               {actionExecuted}
             </span>
           )}
           {executionTimeMs !== undefined && (
-            <span className="font-mono text-[10px] text-[#A1A1AA]">
+            <span className="font-mono text-[10px] text-[#A1A1AA] dark:text-[#71717A]">
               {Math.round(executionTimeMs)}ms
             </span>
           )}
@@ -129,7 +129,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
       )}
 
       {/* Clean Borderless Assistant Prose Directly on Canvas */}
-      <div className="w-full text-[14px] leading-[1.65] text-[#18181B] select-text">
+      <div className="w-full text-[14px] leading-[1.65] text-[#18181B] dark:text-[#ECECEC] select-text">
         {content ? (
           <ThinkingBlock content={content} />
         ) : (
@@ -167,8 +167,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
             title={copied ? 'Copied' : 'Copy'}
             className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
               copied
-                ? 'text-[#059669] bg-[#ECFDF5]'
-                : 'text-[#8E887F] hover:text-[#18181B] hover:bg-[#EFE9DF]/80'
+                ? 'text-[#059669] bg-[#ECFDF5] dark:bg-[#14261E] dark:text-[#34D399]'
+                : 'text-[#8E887F] hover:text-[#18181B] hover:bg-[#EFE9DF]/80 dark:hover:text-[#ECECEC] dark:hover:bg-[#2A2A2A]'
             }`}
           >
             {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
@@ -181,8 +181,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
               title={isSpeaking ? 'Stop speaking' : 'Read aloud'}
               className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                 isSpeaking
-                  ? 'text-[#B45309] bg-[#FEF3C7]'
-                  : 'text-[#8E887F] hover:text-[#18181B] hover:bg-[#EFE9DF]/80'
+                  ? 'text-[#B45309] bg-[#FEF3C7] dark:bg-[#3A2E14] dark:text-[#FBBF24]'
+                  : 'text-[#8E887F] hover:text-[#18181B] hover:bg-[#EFE9DF]/80 dark:hover:text-[#ECECEC] dark:hover:bg-[#2A2A2A]'
               }`}
             >
               {isSpeaking ? (
@@ -198,7 +198,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
               type="button"
               onClick={onRegenerate}
               title="Regenerate response"
-              className="p-1.5 rounded-lg text-[#8E887F] hover:text-[#18181B] hover:bg-[#EFE9DF]/80 transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg text-[#8E887F] hover:text-[#18181B] hover:bg-[#EFE9DF]/80 dark:hover:text-[#ECECEC] dark:hover:bg-[#2A2A2A] transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
