@@ -1,3 +1,4 @@
+import asyncio
 import json
 import platform
 import subprocess
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/computer", tags=["computer"])
 
 class ComputerRunRequest(BaseModel):
     goal: str = Field(..., min_length=1)
-    max_steps: int = Field(12, ge=1, le=20)
+    max_steps: int = Field(16, ge=1, le=25)
     api_key: Optional[str] = None
 
 
@@ -25,6 +26,7 @@ class MoveCursorRequest(BaseModel):
     x: float
     y: float
     smooth: bool = True
+    move_real_mouse: bool = False
 
 
 class OpenSettingsRequest(BaseModel):
@@ -44,12 +46,30 @@ async def computer_status():
         "cursor": {"x": cx, "y": cy},
         "vision_available": bool(settings.gemini_api_key),
         "running": computer_agent.is_running,
+        "paused": computer_agent.is_paused,
     }
 
 
 @router.post("/move")
 async def move_cursor(req: MoveCursorRequest):
-    return actions.move_mouse(req.x, req.y, smooth=req.smooth)
+    return actions.move_mouse(
+        req.x,
+        req.y,
+        smooth=req.smooth,
+        move_real_mouse=req.move_real_mouse,
+    )
+
+
+@router.post("/pause")
+async def pause_computer_run():
+    computer_agent.pause("Paused by user")
+    return {"status": "paused", "paused": computer_agent.is_paused}
+
+
+@router.post("/resume")
+async def resume_computer_run():
+    computer_agent.resume()
+    return {"status": "resumed", "paused": computer_agent.is_paused}
 
 
 @router.post("/stop")
@@ -74,7 +94,13 @@ async def open_macos_privacy_settings(req: OpenSettingsRequest):
 @router.post("/run")
 async def run_computer_task(req: ComputerRunRequest):
     if computer_agent.is_running:
-        raise HTTPException(status_code=409, detail="Computer control task already running")
+        computer_agent.stop()
+        for _ in range(16):
+            if not computer_agent.is_running:
+                break
+            await asyncio.sleep(0.05)
+        if computer_agent.is_running:
+            computer_agent._running = False
 
     async def event_stream():
         async for evt in computer_agent.run(req.goal, max_steps=req.max_steps, api_key=req.api_key):
