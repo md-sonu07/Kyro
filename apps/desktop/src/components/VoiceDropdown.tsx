@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { TTSVoiceInfo } from '../services/api';
 import {
   VoicePickerModal,
+  TTSEngineId,
   getVoiceAvatarGradient,
   getVoiceInitials,
 } from './VoicePickerModal';
@@ -11,6 +12,8 @@ interface VoiceDropdownProps {
   voices: TTSVoiceInfo[];
   selectedVoiceId: string;
   onSelectVoice: (voiceId: string) => void;
+  selectedEngine?: TTSEngineId;
+  onSelectEngine?: (engine: TTSEngineId) => void;
 }
 
 function getCompactVoiceName(name: string): string {
@@ -21,6 +24,8 @@ export const VoiceDropdown: React.FC<VoiceDropdownProps> = ({
   voices,
   selectedVoiceId,
   onSelectVoice,
+  selectedEngine,
+  onSelectEngine,
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
 
@@ -58,6 +63,8 @@ export const VoiceDropdown: React.FC<VoiceDropdownProps> = ({
         voices={voices}
         selectedVoiceId={selectedVoiceId}
         onSelectVoice={onSelectVoice}
+        selectedEngine={selectedEngine}
+        onSelectEngine={onSelectEngine}
       />
     </>
   );

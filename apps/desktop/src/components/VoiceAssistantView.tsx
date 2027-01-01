@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useImperativeHandle } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
   Check,
   ChevronDown,
-  Loader2,
   Mic,
   MicOff,
   RotateCcw,
@@ -12,9 +11,11 @@ import {
   SquarePen,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { ModelDropdown } from './ModelDropdown';
 import { VoiceDropdown } from './VoiceDropdown';
+import { TTSEngineId } from './VoicePickerModal';
 import { ChatMessageItem } from './ChatMessageItem';
 import { parseThinkingContent } from './ThinkingBlock';
 import {
@@ -24,15 +25,26 @@ import {
   synthesizeSpeechWithMeta,
   SynthesizeSpeechResult,
   transcribeAudio,
+  warmupLocalLLM,
   loadStoredSettings,
   saveStoredSettings,
+  CHAT_DICTATION_STATE_EVENT,
   SETTINGS_UPDATED_EVENT,
   TTSVoiceInfo,
+  openSettingsSection,
 } from '../services/api';
+import { encodeMonoWav } from '../utils/audioWav';
 import {
+  getCursorBayState,
+  resumeComputerControl,
   runComputerControl,
   stopComputerControl,
 } from '../services/computer';
+import { executeRoutine, matchRoutineByTrigger } from '../services/routines';
+import {
+  loadShortcuts,
+  matchShortcutByVoice,
+} from '../services/shortcuts';
 import { ChatMessage, ChatSession } from '../types';
 
 type ListenMode = 'handsfree' | 'wakeword' | 'ptt';
@@ -52,6 +64,7 @@ export interface LiveVoiceState {
   visible: boolean;
   phase: 'listening' | 'recording' | 'transcribing' | 'thinking' | 'speaking';
   label: string;
+  caption?: string;
 }
 
 export interface BackgroundVoiceTurn {
@@ -67,15 +80,48 @@ export interface BackgroundVoiceTurn {
   isDone: boolean;
 }
 
+export const VOICE_AUDIO_LEVEL_EVENT = 'kyro:voice-audio-level';
+
+export interface VoiceEngineSnapshot {
+  phase: 'listening' | 'recording' | 'transcribing' | 'thinking' | 'speaking';
+  label: string;
+  caption: string;
+  isListening: boolean;
+  isRecording: boolean;
+  isTranscribing: boolean;
+  isProcessing: boolean;
+  isSpeaking: boolean;
+  isAwake: boolean;
+  listenMode: ListenMode;
+  wakeWord: string;
+  voiceSpeechEnabled: boolean;
+  micError: string | null;
+  statusNote: string | null;
+}
+
+export interface VoiceEngineHandle {
+  primaryAction: () => void;
+  toggleMic: () => void;
+  unmuteAndActivate: () => void;
+  stopSpeaking: () => void;
+  toggleSpeechOutput: () => void;
+}
+
 interface VoiceAssistantViewProps {
   isActiveView?: boolean;
+  drawerMode?: boolean;
+  headless?: boolean;
   onBackToChat: () => void;
   onNewChat?: () => void;
   onSaveSession?: (session: ChatSession) => void;
   activeSession?: ChatSession | null;
   onLiveStateChange?: (state: LiveVoiceState) => void;
   onNotchStateChange?: (state: LiveVoiceState) => void;
+  onSnapshotChange?: (snapshot: VoiceEngineSnapshot) => void;
   onBackgroundTurn?: (turn: BackgroundVoiceTurn) => void;
+  onWake?: () => void;
+  onSetComputerMode?: (enabled: boolean) => void;
+  computerMode?: boolean;
   stopSignal?: number;
 }
 
@@ -212,6 +258,13 @@ function matchWakeWord(
     'hey kylo',
     'hey chiro',
     'hey gyro',
+    'hey gairo',
+    'he gairo',
+    'gairo',
+    'he kairo',
+    'he kyro',
+    'hey kayro',
+    'hi kairo',
     'kyro',
     'cairo',
     'kairo',
@@ -263,6 +316,15 @@ function matchWakeWord(
     'कहीरो',
     'कायरों',
     'कैरों',
+    'how are you',
+    'namaste',
+    'hello',
+    'hey',
+    'hi',
+    'नमस्ते',
+    'हेलो',
+    'हाय',
+    'कैसे हो',
   ].filter(Boolean);
 
   for (const phrase of candidates) {
@@ -280,74 +342,23 @@ function matchWakeWord(
     'hey', 'hay', 'hi', 'hii', 'he', 'hello', 'ok', 'okay', 'a', 'eh', 'ey', 'may', 'ay', 'ai', 'ek',
     'हे', 'हाय', 'हेलो', 'ओके', 'ए', 'एक',
   ]);
-  const targets = ['kyro', 'cairo', 'kairo', 'kiro', 'chairo', 'karo', 'kero', 'caro', 'arrow'];
+  const targets = ['kyro', 'cairo', 'kairo', 'kiro', 'chairo', 'karo', 'kero', 'caro', 'arrow', 'gairo', 'kayro'];
   if (words.length >= 2) {
-    const first = stripEdgePunct(words[0]).toLowerCase();
-    const second = stripEdgePunct(words[1]).toLowerCase();
-    if (greetingSet.has(first) && second.length >= 3 && second.length <= 7) {
-      const isClose = targets.some((t) => editDistance(second, t) <= 2);
-      if (isClose) {
-        const remainder = stripEdgePunct(words.slice(2).join(' '));
-        return { matched: true, remainder };
+    const scanLimit = words.length <= 6 ? words.length - 1 : 1;
+    for (let i = 0; i < scanLimit; i += 1) {
+      const first = stripEdgePunct(words[i]).toLowerCase();
+      const second = stripEdgePunct(words[i + 1]).toLowerCase();
+      if (greetingSet.has(first) && second.length >= 3 && second.length <= 7) {
+        const isClose = targets.some((t) => editDistance(second, t) <= 2);
+        if (isClose) {
+          const remainder = stripEdgePunct(words.slice(i + 2).join(' '));
+          return { matched: true, remainder };
+        }
       }
     }
   }
 
   return { matched: false, remainder: '' };
-}
-
-function encodeMonoWav(chunks: Float32Array[], inputSampleRate: number): Blob {
-  let totalLen = 0;
-  for (const c of chunks) totalLen += c.length;
-  const targetRate = 16000;
-  const ratio = inputSampleRate / targetRate;
-  const outLen = Math.max(1, Math.floor(totalLen / ratio));
-
-  // Merge chunks into a single Float32Array
-  const merged = new Float32Array(totalLen);
-  let offset = 0;
-  for (const c of chunks) {
-    merged.set(c, offset);
-    offset += c.length;
-  }
-
-  // Downsample to 16kHz mono PCM16 + write 44-byte RIFF/WAVE header
-  const buffer = new ArrayBuffer(44 + outLen * 2);
-  const view = new DataView(buffer);
-  const writeStr = (pos: number, str: string) => {
-    for (let i = 0; i < str.length; i += 1) view.setUint8(pos + i, str.charCodeAt(i));
-  };
-
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + outLen * 2, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true);  // linear PCM
-  view.setUint16(22, 1, true);  // mono
-  view.setUint32(24, targetRate, true);
-  view.setUint32(28, targetRate * 2, true); // byte rate
-  view.setUint16(32, 2, true);  // block align
-  view.setUint16(34, 16, true); // bits per sample
-  writeStr(36, 'data');
-  view.setUint32(40, outLen * 2, true);
-
-  let writePos = 44;
-  for (let i = 0; i < outLen; i += 1) {
-    const start = Math.floor(i * ratio);
-    const end = Math.min(totalLen, Math.floor((i + 1) * ratio) || start + 1);
-    let sum = 0;
-    let count = 0;
-    for (let j = start; j < end; j += 1) {
-      sum += merged[j];
-      count += 1;
-    }
-    const sample = Math.max(-1, Math.min(1, count > 0 ? sum / count : merged[start] || 0));
-    view.setInt16(writePos, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-    writePos += 2;
-  }
-
-  return new Blob([buffer], { type: 'audio/wav' });
 }
 
 function playWakeChime(): void {
@@ -392,6 +403,9 @@ function isComputerControlIntent(text: string): boolean {
   if (!lower) return false;
   if (lower.startsWith('computer:') || lower.startsWith('screen:')) return true;
   const patterns = [
+    /\bdo\s+this(?:\s+for\s+me)?\b/,
+    /\b(?:use|using|with|by|via)\s+(?:the\s+|your\s+)?(?:cursor|arrow|mouse)\b/,
+    /\bcursor\s+se\b/,
     /\b(?:click|double[- ]click|right[- ]click|tap|press)\b\s+(?:on\s+|the\s+|my\s+)?/,
     /\b(?:move|point|drag|scroll)\b.*\b(?:cursor|arrow|mouse|screen|page|down|up|settings|button|tab|window)\b/,
     /\bpoint\s+at\b/,
@@ -399,11 +413,50 @@ function isComputerControlIntent(text: string): boolean {
     /\btype\b.+\b(?:in|into|inside|on)\b/,
     /\b(?:go to|switch to|open)\s+(?:settings|projects|tasks|agents|voice assistant|customize)\b/,
     /\bscroll\s+(?:down|up|left|right)\b/,
-    /\bcontrol\s+my\s+(?:mac|computer|screen)\b/,
+    /\bcontrol\s+my\s+(?:mac|computer|screen|device|laptop|desktop|pc)\b/,
+    /\b(?:play|watch)\b.*\b(?:youtube|video|song\s+on\s+youtube|music\s+video)\b/,
+    /\byoutube\b.*\b(?:play|search|open|video|chalao|kholo)\b/,
     /\bscreen\s+par\b/,
-    /(?:क्लिक|स्क्रॉल|कर्सर|एरो|स्क्रीन\s+पर)/,
+    /(?:क्लिक|स्क्रॉल|कर्सर|एरो|स्क्रीन\s+पर|कर्सर\s+से|यह\s+कर\s+दो|ये\s+कर\s+दो)/,
+    /(?:वीडियो|यूट्यूब|गाना).*(?:प्ले|चलाओ|खोलो)/,
   ];
   return patterns.some((re) => re.test(lower));
+}
+
+function isEnableComputerModeIntent(text: string): boolean {
+  const lower = stripEdgePunct(text.trim().toLowerCase()).replace(/^(?:please|can\s+you|could\s+you|hey\s+kyro|hey\s+cairo)[,\s]+/i, '');
+  return /^(?:control\s+my\s+(?:device|mac|computer|laptop|desktop|pc|screen)|turn\s+on\s+computer\s+control|enable\s+computer\s+control|start\s+computer\s+control|control\s+mode|activate\s+computer\s+control|show\s+(?:the\s+)?cursor)$/i.test(
+    lower
+  );
+}
+
+function isDisableComputerModeIntent(text: string): boolean {
+  const lower = stripEdgePunct(text.trim().toLowerCase()).replace(/^(?:please|can\s+you|could\s+you)[,\s]+/i, '');
+  return (
+    /^(?:disable\s+computer\s+control|turn\s+off\s+computer\s+control|computer\s+control\s+off|stop\s+computer\s+control|turn\s+off\s+cursor|stop\s+controlling(?:\s+my\s+(?:device|mac|computer))?|hide\s+(?:the\s+)?cursor)$/i.test(
+      lower
+    ) || /(?:कर्सर\s+बंद\s+करो|कंप्यूटर\s+कंट्रोल\s+बंद\s+करो)/.test(text)
+  );
+}
+
+function isOpenKyroSettingsIntent(text: string): boolean {
+  const lower = stripEdgePunct(text.trim().toLowerCase()).replace(/^(?:please|can\s+you|could\s+you|would\s+you)[,\s]+/i, '');
+  if (/\b(?:mac|system|macos)\s+settings?\b/.test(lower)) return false;
+  return /^(?:open|go\s+to|switch\s+to|show)\s+(?:kyro\s+|kairo\s+|cairo\s+|app\s+)?(?:settings?|customize)$/i.test(
+    lower
+  );
+}
+
+function cleanComputerGoal(text: string): string {
+  return text
+    .replace(/^(?:computer|screen):\s*/i, '')
+    .replace(/^(?:hey\s+|hi\s+|ok\s+|okay\s+)?(?:kyro|cairo|kairo)[,\s]+/i, '')
+    .replace(/^(?:please\s+|can\s+you\s+|could\s+you\s+)?control\s+my\s+(?:computer|device|mac|laptop|desktop|pc|screen)\s*(?:and|then|,)?\s*/i, '')
+    .replace(/\bdo\s+this(?:\s+for\s+me)?[,\s]*/gi, '')
+    .replace(/\b(?:like|please)\s+(?=open|click|type|scroll|drag|go|search)/gi, '')
+    .replace(/\b(?:using|with|by|via)\s+(?:the\s+|your\s+)?(?:cursor|arrow|mouse)\b/gi, '')
+    .replace(/\bcursor\s+se\b/gi, '')
+    .trim() || text.trim();
 }
 
 function isStopComputerIntent(text: string): boolean {
@@ -411,25 +464,62 @@ function isStopComputerIntent(text: string): boolean {
   return ['stop', 'stop control', 'cancel', 'ruko', 'रुको', 'बंद करो'].includes(lower);
 }
 
+function isMuteVoiceIntent(text: string): boolean {
+  const lower = stripEdgePunct(text.trim().toLowerCase());
+  if (!lower) return false;
+  return /^(?:(?:hey|hi|ok|okay|हे|ओके)\s+(?:kyro|cairo|kairo|kiro|कायरो|कैरो)[,\s]+)?(?:mute(?:\s+(?:mic|microphone|yourself|now))?|stop\s+listening|go\s+to\s+sleep|sleep(?:\s+now)?|quiet|म्यूट(?:\s+करो|\s+हो\s+जाओ)?|चुप(?:\s+हो\s+जाओ|\s+रहो)?|सुनना\s+बंद\s+करो)$/i.test(
+    lower
+  );
+}
+
+const NOISE_FILLERS = new Set([
+  'um', 'uh', 'uhh', 'umm', 'hmm', 'hm', 'mmm', 'ah', 'oh', 'er', 'erm', 'eh',
+  'huh', 'ha', 'haan', 'ha.', 'the', 'a', 'an', 'it', 'to', 'you', 'i', 'and',
+  'or', 'so', 'but', 'of', 'in', 'on', 'is', 'was', 'yeah', 'yep', 'yup', 'nah',
+  'thank you', 'thanks', 'thank you.', 'bye', 'okay.', 'ok.', 'silence',
+  'हा', 'हाँ', 'हम्म', 'अं', 'ओह', 'आह', 'ए', 'नहीं', 'ठीक', 'जी',
+]);
+
+function isNoiseOrFillerTranscript(text: string, lastSpokenText: string): boolean {
+  const cleaned = stripEdgePunct(text.trim().toLowerCase());
+  if (!cleaned) return true;
+  if (!/[a-zA-Z0-9\u0900-\u097F]/.test(cleaned)) return true;
+  if (cleaned.length < 3 && !['hi', 'no', 'on', 'up'].includes(cleaned)) return true;
+  if (NOISE_FILLERS.has(cleaned)) return true;
+  // Ignore obvious self-echo of what Kyro just spoke
+  const normSpoken = stripEdgePunct((lastSpokenText || '').trim().toLowerCase());
+  if (normSpoken && cleaned.length >= 6 && normSpoken.includes(cleaned)) return true;
+  return false;
+}
+
+const WAKE_GREETINGS_EN = 'How can I help you?';
+const WAKE_GREETINGS_HI = 'हाँ, बताइए, मैं आपकी क्या मदद कर सकता हूँ?';
+
 function pickWakeGreeting(transcript: string): string {
   const hasDevanagari = /[\u0900-\u097F]/.test(transcript);
   if (hasDevanagari) {
-    return 'हाँ, बताइए, मैं आपकी क्या मदद कर सकता हूँ?';
+    return WAKE_GREETINGS_HI;
   }
-  return 'How can I help you?';
+  return WAKE_GREETINGS_EN;
 }
 
-export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
+export const VoiceAssistantView = React.forwardRef<VoiceEngineHandle, VoiceAssistantViewProps>(({
   isActiveView = true,
+  drawerMode = false,
+  headless = false,
   onBackToChat,
   onNewChat,
   onSaveSession,
   activeSession,
   onLiveStateChange,
   onNotchStateChange,
+  onSnapshotChange,
   onBackgroundTurn,
+  onWake,
+  onSetComputerMode,
+  computerMode = false,
   stopSignal = 0,
-}) => {
+}, ref) => {
   const initialSettings = loadStoredSettings();
 
   const [sessionId, setSessionId] = useState<string>(activeSession?.id || `voice-${Date.now()}`);
@@ -457,7 +547,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   );
   const [silenceTimeoutMs, setSilenceTimeoutMs] = useState<number>(() => {
     const val = Number(initialSettings?.silenceTimeoutMs);
-    return Number.isFinite(val) ? Math.min(2000, Math.max(500, val)) : 900;
+    return Number.isFinite(val) ? Math.min(2000, Math.max(350, val)) : 550;
   });
   const [ttsProvider, setTtsProvider] = useState<string>(
     () => initialSettings?.ttsProvider || 'auto'
@@ -472,6 +562,8 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   );
   const [userName, setUserName] = useState<string>(() => initialSettings?.userName || 'Danish');
   const [audioLevel, setAudioLevel] = useState(0);
+  const [liveCaption, setLiveCaption] = useState('');
+  const captionClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dialogue, setDialogue] = useState<DialogueMessage[]>(() => {
     if (activeSession && activeSession.messages.length > 0) {
       return activeSession.messages.map((m) => ({
@@ -490,11 +582,19 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   // Live refs so async MediaRecorder/Audio/VAD callbacks never read stale values
   const mountedRef = useRef(true);
   const isActiveViewRef = useRef(isActiveView);
+  const headlessRef = useRef(headless);
   const activeSessionRef = useRef<ChatSession | null | undefined>(activeSession);
   const onBackgroundTurnRef = useRef(onBackgroundTurn);
+  const onWakeRef = useRef(onWake);
+  const onSetComputerModeRef = useRef(onSetComputerMode);
+  const computerModeRef = useRef(computerMode);
   const keepAwakeAfterSpeechRef = useRef(false);
   const listenModeRef = useRef<ListenMode>(listenMode);
   const isListeningRef = useRef(isListening);
+  const chatDictationActiveRef = useRef<boolean>(
+    typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __kyroChatDictationActive?: boolean }).__kyroChatDictationActive)
+  );
   const isRecordingRef = useRef(false);
   const isPassiveWakeCaptureRef = useRef(false);
   const isTranscribingRef = useRef(false);
@@ -521,6 +621,9 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   const speechStreamOpenRef = useRef(false);
   const spokenCursorRef = useRef(0);
   const turnLockedVoiceRef = useRef<string | null>(null);
+  const hasWokenSessionRef = useRef<boolean>(false);
+  const lastSpokenTextRef = useRef<string>('');
+  const greetingCacheRef = useRef<Map<string, SynthesizeSpeechResult>>(new Map());
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -543,8 +646,12 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
   // Sync refs
   useEffect(() => { isActiveViewRef.current = isActiveView; }, [isActiveView]);
+  useEffect(() => { headlessRef.current = headless; }, [headless]);
   useEffect(() => { activeSessionRef.current = activeSession; }, [activeSession]);
   useEffect(() => { onBackgroundTurnRef.current = onBackgroundTurn; }, [onBackgroundTurn]);
+  useEffect(() => { onWakeRef.current = onWake; }, [onWake]);
+  useEffect(() => { onSetComputerModeRef.current = onSetComputerMode; }, [onSetComputerMode]);
+  useEffect(() => { computerModeRef.current = computerMode; }, [computerMode]);
   useEffect(() => { listenModeRef.current = listenMode; }, [listenMode]);
   useEffect(() => { isListeningRef.current = isListening; }, [isListening]);
   useEffect(() => { isSpeakingRef.current = isSpeaking; }, [isSpeaking]);
@@ -635,13 +742,19 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       window.speechSynthesis.cancel();
     }
     isSpeakingRef.current = false;
-    cooldownUntilRef.current = Date.now() + 700;
+    cooldownUntilRef.current = Date.now() + 450;
     if (keepAwakeAfterSpeechRef.current) {
       keepAwakeAfterSpeechRef.current = false;
-      awakeUntilRef.current = Date.now() + 15000;
+      awakeUntilRef.current = hasWokenSessionRef.current ? Number.MAX_SAFE_INTEGER : Date.now() + 15000;
       if (mountedRef.current) setIsAwake(true);
     }
     if (mountedRef.current) setIsSpeaking(false);
+    if (captionClearTimerRef.current) clearTimeout(captionClearTimerRef.current);
+    captionClearTimerRef.current = setTimeout(() => {
+      if (mountedRef.current && !isSpeakingRef.current && !isProcessingRef.current) {
+        setLiveCaption('');
+      }
+    }, 2600);
     finishProcessing();
   }, [finishProcessing]);
 
@@ -655,7 +768,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     }, 25000);
   }, [clearSafetyGuard, stopSpeaking]);
 
-  // Load voices & sync Settings live
+  // Load voices & pre-cache instant wake-word greetings in background for 0ms reply
   useEffect(() => {
     getTTSVoices()
       .then((voices) => {
@@ -667,32 +780,90 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   }, []);
 
   useEffect(() => {
+    // Only reset locked voice when the user explicitly changes voice/provider in Settings
+    turnLockedVoiceRef.current = null;
+    let cancelled = false;
+    const prov = ttsProvider || 'auto';
+    const voice = selectedVoice || 'en-US-JennyNeural';
+    const phrases = [WAKE_GREETINGS_EN, WAKE_GREETINGS_HI];
+    const warm = async () => {
+      for (const phrase of phrases) {
+        if (cancelled) return;
+        const cacheKey = `${prov}|${voice}|${phrase}`;
+        if (greetingCacheRef.current.has(cacheKey)) continue;
+        try {
+          const res = await synthesizeSpeechWithMeta(phrase, voice, prov);
+          if (!cancelled && res?.blob && res.blob.size > 0) {
+            greetingCacheRef.current.set(cacheKey, res);
+          }
+        } catch {
+          // Non-fatal; fallback synthesizes on demand
+        }
+      }
+    };
+    const timer = setTimeout(() => void warm(), 1200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [ttsProvider, selectedVoice]);
+
+  useEffect(() => {
+    if (selectedProvider === 'ollama') {
+      void warmupLocalLLM('ollama');
+    }
+  }, [selectedProvider]);
+
+  useEffect(() => {
     const sync = () => {
       const s = loadStoredSettings();
       if (!s) return;
       setUserName(s.userName || 'Danish');
-      if (s.selectedVoice) setSelectedVoice(s.selectedVoice);
-      if (s.ttsProvider) setTtsProvider(s.ttsProvider);
+      if (s.selectedVoice && s.selectedVoice !== selectedVoiceRef.current) {
+        setSelectedVoice(s.selectedVoice);
+        selectedVoiceRef.current = s.selectedVoice;
+        turnLockedVoiceRef.current = null;
+      }
+      if (s.ttsProvider && s.ttsProvider !== ttsProviderRef.current) {
+        setTtsProvider(s.ttsProvider);
+        ttsProviderRef.current = s.ttsProvider;
+        turnLockedVoiceRef.current = null;
+      }
       if (typeof s.autoSpeak === 'boolean') setVoiceSpeechEnabled(s.autoSpeak);
       if (s.wakeWord) setWakeWord(s.wakeWord);
       if (Number.isFinite(Number(s.silenceTimeoutMs))) {
-        setSilenceTimeoutMs(Math.min(2000, Math.max(500, Number(s.silenceTimeoutMs))));
+        setSilenceTimeoutMs(Math.min(2000, Math.max(350, Number(s.silenceTimeoutMs))));
       }
       if (typeof s.voiceMicMuted === 'boolean') {
         const shouldListen = !s.voiceMicMuted;
         setIsListening(shouldListen);
         isListeningRef.current = shouldListen;
+        if (!shouldListen) {
+          hasWokenSessionRef.current = false;
+          awakeUntilRef.current = 0;
+          keepAwakeAfterSpeechRef.current = false;
+          setIsAwake(false);
+        }
       }
       if (s.voiceListenMode) {
         const parsedMode = parseListenMode(s.voiceListenMode);
-        setListenMode(parsedMode);
-        listenModeRef.current = parsedMode;
+        if (parsedMode !== listenModeRef.current) {
+          stopRecordingQuietly();
+          hasWokenSessionRef.current = false;
+          awakeUntilRef.current = 0;
+          setIsAwake(false);
+          setListenMode(parsedMode);
+          listenModeRef.current = parsedMode;
+          micStreamRef.current?.getAudioTracks().forEach((t) => {
+            t.enabled = parsedMode !== 'ptt' || isListeningRef.current;
+          });
+        }
       }
-      if (!activeSession && s.activeProvider) setSelectedProvider(s.activeProvider);
+      if (s.activeProvider) setSelectedProvider(s.activeProvider);
     };
     window.addEventListener(SETTINGS_UPDATED_EVENT, sync);
     return () => window.removeEventListener(SETTINGS_UPDATED_EVENT, sync);
-  }, [activeSession]);
+  }, [stopRecordingQuietly]);
 
   const lastActiveSessionIdRef = useRef<string | null>(activeSession?.id || null);
 
@@ -729,13 +900,16 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     dialogueEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [dialogue, isRecording, isTranscribing, isActiveView]);
 
-  // Keep mic tracks enabled whenever in background (Chat mode) so wake word works anywhere
+  // Sync hardware mic stream strictly with mute state & chat dictation lock
   useEffect(() => {
     if (!micStreamRef.current) return;
-    const shouldEnable = !isActiveView || listenMode !== 'ptt' || isListening;
+    const shouldEnable = isListening && !chatDictationActiveRef.current;
     micStreamRef.current.getAudioTracks().forEach((t) => {
       t.enabled = shouldEnable;
     });
+    if (!shouldEnable) {
+      setAudioLevel(0);
+    }
   }, [isActiveView, listenMode, isListening]);
 
   // Handle stop signal from floating top-right pill
@@ -743,6 +917,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   useEffect(() => {
     if (stopSignal !== lastStopSignalRef.current) {
       lastStopSignalRef.current = stopSignal;
+      hasWokenSessionRef.current = false;
       keepAwakeAfterSpeechRef.current = false;
       awakeUntilRef.current = 0;
       setIsAwake(false);
@@ -750,6 +925,31 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       stopSpeaking();
     }
   }, [stopSignal, stopRecordingQuietly, stopSpeaking]);
+
+  // Isolate Chat composer live dictation so spoken words stay in the input box and never trigger Voice Assistant auto-send
+  useEffect(() => {
+    const onDictationState = (e: Event) => {
+      const active = Boolean((e as CustomEvent<{ active?: boolean }>)?.detail?.active);
+      chatDictationActiveRef.current = active;
+      if (active) {
+        stopRecordingQuietly(true);
+        stopSpeaking();
+        preRollChunksRef.current = [];
+        preRollSamplesRef.current = 0;
+        micStreamRef.current?.getAudioTracks().forEach((t) => {
+          t.enabled = false;
+        });
+        setAudioLevel(0);
+      } else {
+        cooldownUntilRef.current = Date.now() + 900;
+        micStreamRef.current?.getAudioTracks().forEach((t) => {
+          t.enabled = isListeningRef.current;
+        });
+      }
+    };
+    window.addEventListener(CHAT_DICTATION_STATE_EVENT, onDictationState);
+    return () => window.removeEventListener(CHAT_DICTATION_STATE_EVENT, onDictationState);
+  }, [stopRecordingQuietly, stopSpeaking]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -774,38 +974,39 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     return () => clearInterval(timer);
   }, [listenMode, isActiveView]);
 
-  // Report compact live state to App for top-right floating indicator (Chat) and macOS notch HUD (when window is hidden)
+  // Report compact live state to App for top-bar Voice icon color and macOS notch HUD (when window is hidden)
   useEffect(() => {
     let activeState: LiveVoiceState;
     if (isSpeaking) {
-      activeState = { visible: true, phase: 'speaking', label: 'Speaking...' };
+      activeState = { visible: true, phase: 'speaking', label: 'Speaking...', caption: liveCaption };
     } else if (isTranscribing) {
-      activeState = { visible: true, phase: 'transcribing', label: 'Transcribing...' };
+      activeState = { visible: true, phase: 'transcribing', label: 'Transcribing...', caption: liveCaption };
     } else if (isProcessing) {
-      activeState = { visible: true, phase: 'thinking', label: 'Thinking...' };
+      activeState = { visible: true, phase: 'thinking', label: 'Thinking...', caption: liveCaption };
     } else if (isRecording) {
-      activeState = { visible: true, phase: 'recording', label: 'Recording...' };
-    } else if (isAwake) {
-      activeState = { visible: true, phase: 'listening', label: 'Listening...' };
+      activeState = { visible: true, phase: 'recording', label: 'Recording...', caption: liveCaption };
+    } else if (isAwake || (headless && isListening && listenMode === 'handsfree')) {
+      activeState = { visible: true, phase: 'listening', label: 'Listening...', caption: liveCaption };
     } else {
-      activeState = { visible: false, phase: 'listening', label: '' };
+      activeState = { visible: false, phase: 'listening', label: '', caption: '' };
     }
 
     if (onLiveStateChange) {
-      if (isActiveView) {
-        onLiveStateChange({ visible: false, phase: 'listening', label: '' });
+      if (isActiveView && !drawerMode && !headless) {
+        onLiveStateChange({ visible: false, phase: 'listening', label: '', caption: '' });
       } else {
         onLiveStateChange(activeState);
       }
     }
 
     if (onNotchStateChange) {
-      // On hidden/minimized window, also show Listening when unmuted on Voice Assistant tab
-      if (!activeState.visible && isActiveView && isListening && listenMode !== 'ptt') {
+      // Keep the notch HUD connected & visible after speaking (never auto-disconnect) while mic is ON
+      if (!activeState.visible && isListening) {
         onNotchStateChange({
           visible: true,
           phase: 'listening',
-          label: listenMode === 'wakeword' ? `Waiting for "${wakeWord}"` : 'Listening...',
+          label: listenMode === 'wakeword' ? `Listening · "${wakeWord}"` : 'Listening...',
+          caption: liveCaption,
         });
       } else {
         onNotchStateChange(activeState);
@@ -813,6 +1014,8 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     }
   }, [
     isActiveView,
+    drawerMode,
+    headless,
     isSpeaking,
     isTranscribing,
     isProcessing,
@@ -821,6 +1024,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     isListening,
     listenMode,
     wakeWord,
+    liveCaption,
     onLiveStateChange,
     onNotchStateChange,
   ]);
@@ -846,13 +1050,22 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           if (!item) {
             if (!speechStreamOpenRef.current) break;
             // Wait briefly for next streamed sentence from LLM
-            await new Promise((r) => setTimeout(r, 80));
+            await new Promise((r) => setTimeout(r, 30));
             continue;
           }
           if (item.epoch !== epoch) continue;
 
           isSpeakingRef.current = true;
-          if (mountedRef.current) setIsSpeaking(true);
+          if (captionClearTimerRef.current) {
+            clearTimeout(captionClearTimerRef.current);
+            captionClearTimerRef.current = null;
+          }
+          if (mountedRef.current) {
+            setIsSpeaking(true);
+            const cleanChunk = item.text.trim();
+            lastSpokenTextRef.current = cleanChunk;
+            setLiveCaption(cleanChunk);
+          }
           startSafetyGuard();
 
           const res = await item.audioPromise;
@@ -882,6 +1095,13 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
               const utterance = new SpeechSynthesisUtterance(item.text.slice(0, 400));
               utterance.rate = typeof s?.speechSpeed === 'number' ? s.speechSpeed : 1.05;
               utterance.pitch = typeof s?.speechPitch === 'number' ? s.speechPitch : 1.0;
+              const prefVoice = turnLockedVoiceRef.current || selectedVoiceRef.current || '';
+              const hasHindi = /[\u0900-\u097F]/.test(item.text);
+              const isMale = /Andrew|Brian|Guy|Christopher|Madhur|Rishi/i.test(prefVoice);
+              const targetName = hasHindi ? 'Lekha' : isMale ? 'Rishi' : 'Samantha';
+              const sysVoices = window.speechSynthesis.getVoices();
+              const matchedVoice = sysVoices.find((v) => v.name === targetName);
+              if (matchedVoice) utterance.voice = matchedVoice;
               utterance.onend = () => finishChunk();
               utterance.onerror = () => finishChunk();
               window.speechSynthesis.speak(utterance);
@@ -922,22 +1142,38 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       if (!trimmed || !/[a-zA-Z0-9\u0900-\u097F]/.test(trimmed) || speechEpochRef.current !== epoch) {
         return;
       }
-      if (!speechAbortRef.current) {
-        speechAbortRef.current = new AbortController();
-      }
-      // Start synthesizing immediately so sentence #2 is ready while sentence #1 plays
-      const audioPromise = synthesizeSpeechWithMeta(
-        trimmed.slice(0, 420),
-        turnLockedVoiceRef.current || selectedVoiceRef.current || 'en-US-JennyNeural',
-        ttsProviderRef.current || 'auto',
-        speechAbortRef.current.signal
-      ).then((res) => {
-        // Lock the resolved voice for the rest of this turn so speaker never changes mid-reply
-        if (!turnLockedVoiceRef.current && res.voice && speechEpochRef.current === epoch) {
-          turnLockedVoiceRef.current = res.voice;
+      const prov = ttsProviderRef.current || 'auto';
+      const voice = turnLockedVoiceRef.current || selectedVoiceRef.current || 'en-US-JennyNeural';
+      const cacheKey = `${prov}|${voice}|${trimmed}`;
+      const cached = greetingCacheRef.current.get(cacheKey);
+      let audioPromise: Promise<SynthesizeSpeechResult>;
+      if (cached) {
+        audioPromise = Promise.resolve(cached);
+      } else {
+        if (!speechAbortRef.current) {
+          speechAbortRef.current = new AbortController();
         }
-        return res;
-      });
+        // Start synthesizing immediately so sentence #2 is ready while sentence #1 plays
+        audioPromise = synthesizeSpeechWithMeta(
+          trimmed.slice(0, 420),
+          voice,
+          prov,
+          speechAbortRef.current.signal
+        ).then((res) => {
+          // Lock the resolved voice immediately (and update if backend fell back to a healthier voice)
+          if (res.voice && speechEpochRef.current === epoch && (!turnLockedVoiceRef.current || res.voice !== voice)) {
+            turnLockedVoiceRef.current = res.voice;
+          }
+          if (
+            (trimmed === WAKE_GREETINGS_EN || trimmed === WAKE_GREETINGS_HI) &&
+            res?.blob &&
+            res.blob.size > 0
+          ) {
+            greetingCacheRef.current.set(cacheKey, res);
+          }
+          return res;
+        });
+      }
       speechQueueRef.current.push({ text: trimmed, audioPromise, epoch });
       void drainSpeechQueue(epoch);
     },
@@ -954,7 +1190,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     speechDrainingRef.current = false;
     speechStreamOpenRef.current = true;
     spokenCursorRef.current = 0;
-    turnLockedVoiceRef.current = null;
+    // Keep turnLockedVoiceRef locked across the session so the assistant never switches voices mid-conversation
     return speechEpochRef.current;
   }, []);
 
@@ -975,19 +1211,19 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       }
 
       // Split on natural sentence boundaries (. ! ? । \n) so playback starts right away
-      const sentenceRe = /([^.!?।\n]{12,}[.!?।\n]+)/g;
+      const sentenceRe = /([^.!?।\n]{8,}[.!?।\n]+)/g;
       let match: RegExpExecArray | null;
       let consumed = 0;
       while ((match = sentenceRe.exec(pending)) !== null) {
         const piece = match[1].trim();
-        if (piece.length >= 10) {
+        if (piece.length >= 8) {
           enqueueSpeechSentence(piece, epoch);
           consumed = match.index + match[1].length;
         }
       }
-      // For ultra-responsive Skydive-like voice replies, flush the first clause on comma/colon once >= 24 chars
-      if (consumed === 0 && spokenCursorRef.current === 0 && pending.length >= 24) {
-        const clauseMatch = pending.match(/^([^,;:\n]{20,}[,;:])\s+/);
+      // For ultra-responsive voice replies, flush the first clause on comma/colon once >= 18 chars
+      if (consumed === 0 && spokenCursorRef.current === 0 && pending.length >= 18) {
+        const clauseMatch = pending.match(/^([^,;:\n]{16,}[,;:])\s+/);
         if (clauseMatch) {
           enqueueSpeechSentence(clauseMatch[1].trim(), epoch);
           consumed = clauseMatch[0].length;
@@ -1004,7 +1240,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     async (text: string, keepAwake = false) => {
       if (!voiceSpeechEnabledRef.current) {
         if (keepAwake) {
-          awakeUntilRef.current = Date.now() + 15000;
+          awakeUntilRef.current = hasWokenSessionRef.current ? Number.MAX_SAFE_INTEGER : Date.now() + 15000;
           if (mountedRef.current) setIsAwake(true);
         }
         cooldownUntilRef.current = Date.now() + 400;
@@ -1015,7 +1251,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       const spokenContent = cleanForSpeech(text);
       if (!spokenContent) {
         if (keepAwake) {
-          awakeUntilRef.current = Date.now() + 15000;
+          awakeUntilRef.current = hasWokenSessionRef.current ? Number.MAX_SAFE_INTEGER : Date.now() + 15000;
           if (mountedRef.current) setIsAwake(true);
         }
         cooldownUntilRef.current = Date.now() + 400;
@@ -1080,10 +1316,180 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
         return;
       }
 
-      if (isStopComputerIntent(queryText)) {
-        await stopComputerControl();
+      if (isMuteVoiceIntent(queryText)) {
+        hasWokenSessionRef.current = false;
+        awakeUntilRef.current = 0;
+        keepAwakeAfterSpeechRef.current = false;
         stopSpeaking();
-        flashStatusNote('Stopped computer control', 2000);
+        setIsAwake(false);
+        setIsListening(false);
+        isListeningRef.current = false;
+        persistVoicePrefs({ voiceMicMuted: true });
+        flashStatusNote('Muted — say "Hey Kyro" or unmute', 2600);
+        finishProcessing();
+        return;
+      }
+
+      if (isDisableComputerModeIntent(queryText)) {
+        await stopComputerControl(true);
+        onSetComputerModeRef.current?.(false);
+        flashStatusNote('Computer Control turned off', 2000);
+        await speakText('Computer Control is now turned off.');
+        finishProcessing();
+        return;
+      }
+
+      if (isStopComputerIntent(queryText)) {
+        await stopComputerControl(false);
+        stopSpeaking();
+        flashStatusNote('Stopped current task (cursor resting)', 2000);
+        finishProcessing();
+        return;
+      }
+
+      const normalizedQuickCmd = stripEdgePunct(queryText.trim().toLowerCase()).replace(
+        /^(?:please|can\s+you|could\s+you|would\s+you|hey\s+kyro|hey\s+cairo)[,\s]+/i,
+        ''
+      );
+      if (/^(?:open|show)\s+(?:the\s+)?(?:floating\s+)?notch(?:\s+hud)?$/i.test(normalizedQuickCmd)) {
+        (window as any).electronAPI?.send?.('kyro:notch-toggle', { open: true });
+        flashStatusNote('Notch HUD opened', 1800);
+        await speakText('Opened Notch HUD.');
+        finishProcessing();
+        return;
+      }
+      if (/^(?:hide|close)\s+(?:the\s+)?(?:floating\s+)?notch(?:\s+hud)?$/i.test(normalizedQuickCmd)) {
+        (window as any).electronAPI?.send?.('kyro:notch-toggle', { open: false });
+        flashStatusNote('Notch HUD hidden', 1800);
+        await speakText('Hidden Notch HUD.');
+        finishProcessing();
+        return;
+      }
+      if (/^toggle\s+(?:the\s+)?(?:floating\s+)?notch(?:\s+hud)?$/i.test(normalizedQuickCmd)) {
+        (window as any).electronAPI?.send?.('kyro:notch-toggle');
+        flashStatusNote('Notch HUD toggled', 1800);
+        await speakText('Toggled Notch HUD.');
+        finishProcessing();
+        return;
+      }
+      if (
+        /^(?:resume|continue)(?:\s+(?:cursor|computer\s+control|task))?$/i.test(normalizedQuickCmd) &&
+        getCursorBayState().paused
+      ) {
+        await resumeComputerControl();
+        flashStatusNote('Resuming Computer Control', 1800);
+        await speakText('Resuming.');
+        finishProcessing();
+        return;
+      }
+
+      if (isEnableComputerModeIntent(queryText)) {
+        onSetComputerModeRef.current?.(true);
+        const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const reply = 'Computer Control is now active. Tell me what to click, type, or open on your Mac.';
+        if (!isActiveViewRef.current && onBackgroundTurnRef.current) {
+          onBackgroundTurnRef.current({
+            userMsgId: `u-${Date.now()}`,
+            assistantMsgId: `a-${Date.now() + 1}`,
+            userText: queryText,
+            assistantText: reply,
+            timestamp: nowLabel,
+            intent: 'SYSTEM_COMMAND',
+            action: 'computer_mode_on',
+            provider: selectedProviderRef.current,
+            isDone: true,
+          });
+        }
+        flashStatusNote('Computer Control active', 2200);
+        await speakText(reply);
+        finishProcessing();
+        return;
+      }
+
+      if (isOpenKyroSettingsIntent(queryText)) {
+        openSettingsSection('general');
+        const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const reply = 'Opened Kyro Settings.';
+        if (!isActiveViewRef.current && onBackgroundTurnRef.current) {
+          onBackgroundTurnRef.current({
+            userMsgId: `u-${Date.now()}`,
+            assistantMsgId: `a-${Date.now() + 1}`,
+            userText: queryText,
+            assistantText: reply,
+            timestamp: nowLabel,
+            intent: 'SYSTEM_COMMAND',
+            action: 'open_settings',
+            provider: selectedProviderRef.current,
+            isDone: true,
+          });
+        }
+        await speakText(reply);
+        finishProcessing();
+        return;
+      }
+
+      const normalizedVoiceCmd = stripEdgePunct(queryText.trim().toLowerCase()).replace(
+        /^(?:please|can\s+you|could\s+you|would\s+you|hey\s+kyro|hey\s+cairo)[,\s]+/i,
+        ''
+      );
+      if (/^(?:open|show|go\s+to)\s+(?:kyro\s+)?shortcuts?$/i.test(normalizedVoiceCmd)) {
+        openSettingsSection('shortcuts');
+        const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const reply = 'Opened Shortcuts settings.';
+        if (!isActiveViewRef.current && onBackgroundTurnRef.current) {
+          onBackgroundTurnRef.current({
+            userMsgId: `u-${Date.now()}`,
+            assistantMsgId: `a-${Date.now() + 1}`,
+            userText: queryText,
+            assistantText: reply,
+            timestamp: nowLabel,
+            intent: 'SYSTEM_COMMAND',
+            action: 'open_shortcuts',
+            provider: selectedProviderRef.current,
+            isDone: true,
+          });
+        }
+        await speakText(reply);
+        finishProcessing();
+        return;
+      }
+
+      const matchedShortcut = matchShortcutByVoice(queryText, loadShortcuts());
+      if (matchedShortcut) {
+        const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        let reply = `Triggered shortcut: ${matchedShortcut.label}.`;
+        if (matchedShortcut.actionType === 'command' && matchedShortcut.value) {
+          const res = await executeCommand(matchedShortcut.value, selectedProviderRef.current, true);
+          reply = res.text_response || reply;
+        } else if (matchedShortcut.actionType === 'open_url' && matchedShortcut.value) {
+          const res = await executeCommand(
+            `open ${matchedShortcut.value}`,
+            selectedProviderRef.current,
+            true
+          );
+          reply = res.text_response || reply;
+        } else {
+          window.dispatchEvent(
+            new CustomEvent('kyro:execute-shortcut', { detail: matchedShortcut })
+          );
+        }
+        if (!isActiveViewRef.current && onBackgroundTurnRef.current) {
+          onBackgroundTurnRef.current({
+            userMsgId: `u-${Date.now()}`,
+            assistantMsgId: `a-${Date.now() + 1}`,
+            userText: queryText,
+            assistantText: reply,
+            timestamp: nowLabel,
+            intent: 'SYSTEM_COMMAND',
+            action: `shortcut:${matchedShortcut.id}`,
+            provider: selectedProviderRef.current,
+            isDone: true,
+          });
+        }
+        if (matchedShortcut.actionType !== 'toggle_mute') {
+          await speakText(reply);
+        }
+        finishProcessing();
         return;
       }
 
@@ -1127,15 +1533,137 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
         });
       }
 
-      // Autonomous voice-triggered Computer Control (moves Cairo's aligned arrow cursor & interacts)
-      if (isComputerControlIntent(queryText)) {
-        const cleanGoal = queryText.replace(/^(?:computer|screen):\s*/i, '').trim();
+      // Trigger saved multi-step Routine by voice phrase
+      const matchedRoutine = matchRoutineByTrigger(queryText);
+      if (matchedRoutine) {
+        const stepLines: string[] = [];
+        try {
+          const result = await executeRoutine(matchedRoutine, {
+            provider: currentProv,
+            onStepUpdate: (progress) => {
+              const label = `Step ${progress.stepIndex + 1}/${progress.totalSteps}: ${progress.step.value}`;
+              let runningLine = '';
+              if (progress.status === 'running') {
+                runningLine = `Running ${label}...`;
+              } else {
+                const mark = progress.status === 'done' ? '✓' : '✗';
+                stepLines.push(`${mark} ${label}${progress.output ? ` — ${progress.output}` : ''}`);
+              }
+              const combined = [
+                stepLines.map((l) => `- ${l}`).join('\n'),
+                runningLine ? `\n*${runningLine}*` : '',
+              ]
+                .filter(Boolean)
+                .join('\n') || `Running ${matchedRoutine.name}...`;
+              if (runInChat) {
+                onBackgroundTurnRef.current?.({
+                  userMsgId,
+                  assistantMsgId,
+                  userText: queryText,
+                  assistantText: combined,
+                  timestamp: nowLabel,
+                  intent: 'SYSTEM_COMMAND',
+                  action: 'routine',
+                  provider: currentProv,
+                  isDone: false,
+                });
+              } else {
+                setDialogue((prev) =>
+                  prev.map((msg) =>
+                    msg.id === assistantMsgId
+                      ? {
+                          ...msg,
+                          content: combined,
+                          intent: 'SYSTEM_COMMAND',
+                          action: 'routine',
+                          isStreaming: true,
+                        }
+                      : msg
+                  )
+                );
+              }
+            },
+          });
+
+          const finalText = [
+            result.lines.map((l) => `- ${l}`).join('\n'),
+            `**${result.summary}**`,
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+          if (runInChat) {
+            onBackgroundTurnRef.current?.({
+              userMsgId,
+              assistantMsgId,
+              userText: queryText,
+              assistantText: finalText,
+              timestamp: nowLabel,
+              intent: 'SYSTEM_COMMAND',
+              action: 'routine',
+              latency: result.latencyMs,
+              provider: currentProv,
+              isDone: true,
+            });
+          } else {
+            const doneDialogue = dialogueRef.current.map((msg) =>
+              msg.id === assistantMsgId
+                ? {
+                    ...msg,
+                    content: finalText,
+                    intent: 'SYSTEM_COMMAND',
+                    action: 'routine',
+                    latency: result.latencyMs,
+                    isStreaming: false,
+                  }
+                : msg
+            );
+            dialogueRef.current = doneDialogue;
+            setDialogue(doneDialogue);
+            persistSession(doneDialogue, currentProv);
+          }
+          await speakText(result.summary);
+        } catch (err: any) {
+          const msg = `Routine error: ${err?.message || 'failed'}`;
+          if (runInChat) {
+            onBackgroundTurnRef.current?.({
+              userMsgId,
+              assistantMsgId,
+              userText: queryText,
+              assistantText: msg,
+              timestamp: nowLabel,
+              intent: 'SYSTEM_COMMAND',
+              action: 'routine',
+              provider: currentProv,
+              isDone: true,
+            });
+          } else {
+            const errDialogue = dialogueRef.current.map((d) =>
+              d.id === assistantMsgId ? { ...d, content: msg, isStreaming: false } : d
+            );
+            dialogueRef.current = errDialogue;
+            setDialogue(errDialogue);
+          }
+          finishProcessing();
+        }
+        return;
+      }
+
+      // Autonomous voice-triggered Computer Control (keeps mode ON persistently until user turns it off)
+      if (computerModeRef.current || isComputerControlIntent(queryText)) {
+        onSetComputerModeRef.current?.(true);
+        const cleanGoal = cleanComputerGoal(queryText);
         const stepLines: string[] = [];
         let summaryText = '';
         try {
           await runComputerControl(cleanGoal, (evt) => {
+            startSafetyGuard();
             if (evt.event === 'step') {
               stepLines.push(`${evt.ok ? '✓' : '✗'} Step ${evt.step}: ${evt.summary || evt.action}`);
+            } else if (evt.event === 'paused') {
+              summaryText = evt.message || 'Paused — your cursor moved.';
+            } else if (evt.event === 'resumed') {
+              summaryText = '';
             } else if (evt.event === 'done') {
               summaryText = evt.summary || 'Done.';
             } else if (evt.event === 'interrupted') {
@@ -1215,7 +1743,19 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           await speakText(summaryText || 'Done.');
         } catch (err: any) {
           const msg = `Computer control error: ${err?.message || 'failed'}`;
-          if (!runInChat) {
+          if (runInChat) {
+            onBackgroundTurnRef.current?.({
+              userMsgId,
+              assistantMsgId,
+              userText: queryText,
+              assistantText: msg,
+              timestamp: nowLabel,
+              intent: 'SYSTEM_COMMAND',
+              action: 'computer_control',
+              provider: currentProv,
+              isDone: true,
+            });
+          } else {
             const errDialogue = dialogueRef.current.map((d) =>
               d.id === assistantMsgId ? { ...d, content: msg, isStreaming: false } : d
             );
@@ -1280,7 +1820,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           : baseHistory;
 
         await streamChatMessage(
-          chatHistory.length > 0 ? chatHistory : [{ role: 'user', content: queryText }],
+          chatHistory.length > 0 ? chatHistory.slice(-10) : [{ role: 'user', content: queryText }],
           currentProv,
           (chunk) => {
             fullAnswer += chunk;
@@ -1367,7 +1907,10 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
               setDialogue(errDialogue);
             }
             finishProcessing();
-          }
+          },
+          undefined,
+          undefined,
+          { voiceMode: true }
         );
       } catch (err: any) {
         if (runInChat) {
@@ -1398,9 +1941,11 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   const triggerWakeGreeting = useCallback(
     async (transcript: string) => {
       playWakeChime();
-      awakeUntilRef.current = Date.now() + 15000;
+      hasWokenSessionRef.current = true;
+      awakeUntilRef.current = Number.MAX_SAFE_INTEGER;
       setIsAwake(true);
-      flashStatusNote('Awake — speak your command', 3500);
+      onWakeRef.current?.();
+      flashStatusNote('Listening continuously — say "mute" anytime', 3200);
       const greeting = pickWakeGreeting(transcript);
       await speakText(greeting, true);
     },
@@ -1409,22 +1954,23 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
   const processRecordedBlob = useCallback(
     async (audioBlob: Blob, durationMs: number, passiveWake = false) => {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || chatDictationActiveRef.current) return;
       if (passiveWake) {
-        const stillNeedsPassive =
-          (!isListeningRef.current && (listenModeRef.current as ListenMode) !== 'ptt') ||
-          (!isActiveViewRef.current && Date.now() >= awakeUntilRef.current);
-        if (!stillNeedsPassive) return;
+        // When manually muted, NEVER capture or send audio to STT
+        if (!isListeningRef.current) return;
+        const stillNeedsPassive = headlessRef.current
+          ? listenModeRef.current === 'wakeword' &&
+            !hasWokenSessionRef.current &&
+            Date.now() >= awakeUntilRef.current
+          : !isActiveViewRef.current && Date.now() >= awakeUntilRef.current;
+        if (!stillNeedsPassive && listenModeRef.current !== 'wakeword') return;
         if (audioBlob.size < 1200 || durationMs < 250) return;
 
         isTranscribingRef.current = true;
         try {
-          // Use local TinyASR Hindi/multilingual pack first during wake standby (~600ms vs ~1.6s EN+HI retry)
-          const { text } = await transcribeAudio(audioBlob, 'tinyasr', 'hi-IN');
-          const stillPassiveAfter =
-            (!isListeningRef.current && (listenModeRef.current as ListenMode) !== 'ptt') ||
-            (!isActiveViewRef.current && Date.now() >= awakeUntilRef.current);
-          if (!mountedRef.current || !stillPassiveAfter) {
+          // Respect the user's configured STT engine/pack/language
+          const { text } = await transcribeAudio(audioBlob);
+          if (!mountedRef.current || !isListeningRef.current || chatDictationActiveRef.current) {
             return;
           }
           const transcript = (text || '').trim();
@@ -1432,6 +1978,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
           const wakeCheck = matchWakeWord(transcript, wakeWordRef.current);
           if (!wakeCheck.matched) {
+            flashStatusNote(`Heard "${transcript.slice(0, 28)}" — say "${wakeWordRef.current}"`, 2200);
             console.info(`[Wake Standby] Heard "${transcript}" (no wake match)`);
             return;
           }
@@ -1442,11 +1989,26 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
             persistVoicePrefs({ voiceMicMuted: false });
           }
 
-          if (wakeCheck.remainder) {
-            playWakeChime();
+          // Check explicit voice mute command first
+          if (isMuteVoiceIntent(transcript)) {
+            hasWokenSessionRef.current = false;
             awakeUntilRef.current = 0;
             keepAwakeAfterSpeechRef.current = false;
             setIsAwake(false);
+            setIsListening(false);
+            isListeningRef.current = false;
+            persistVoicePrefs({ voiceMicMuted: true });
+            flashStatusNote('Muted — say "Hey Kyro" or unmute', 2400);
+            return;
+          }
+
+          hasWokenSessionRef.current = true;
+          awakeUntilRef.current = Number.MAX_SAFE_INTEGER;
+          setIsAwake(true);
+          onWakeRef.current?.();
+
+          if (wakeCheck.remainder) {
+            playWakeChime();
             await handleVoiceCommandRef.current(wakeCheck.remainder);
           } else {
             await triggerWakeGreeting(transcript);
@@ -1469,28 +2031,59 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       setIsTranscribing(true);
       try {
         const { text } = await transcribeAudio(audioBlob);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || chatDictationActiveRef.current) {
+          isTranscribingRef.current = false;
+          setIsTranscribing(false);
+          return;
+        }
         const transcript = (text || '').trim();
         isTranscribingRef.current = false;
         setIsTranscribing(false);
 
         if (!transcript) {
-          if (listenModeRef.current === 'ptt') {
-            flashStatusNote('No speech detected');
-          }
           return;
         }
 
-        // In Chat/background mode when awake, execute command immediately then return to standby
-        if (!isActiveViewRef.current) {
-          const wakeCheck = matchWakeWord(transcript, wakeWordRef.current);
+        // Voice mute command always works immediately
+        if (isMuteVoiceIntent(transcript)) {
+          hasWokenSessionRef.current = false;
           awakeUntilRef.current = 0;
           keepAwakeAfterSpeechRef.current = false;
+          stopSpeaking();
           setIsAwake(false);
+          setIsListening(false);
+          isListeningRef.current = false;
+          persistVoicePrefs({ voiceMicMuted: true });
+          flashStatusNote('Muted — say "Hey Kyro" or unmute', 2400);
+          return;
+        }
+
+        // Ignore background filler, tiny STT glitches, and self-echo
+        if (
+          listenModeRef.current !== 'ptt' &&
+          isNoiseOrFillerTranscript(transcript, lastSpokenTextRef.current)
+        ) {
+          console.info(`[Noise Filter] Ignored "${transcript}"`);
+          return;
+        }
+
+        if (captionClearTimerRef.current) {
+          clearTimeout(captionClearTimerRef.current);
+          captionClearTimerRef.current = null;
+        }
+        setLiveCaption(transcript);
+
+        // In Chat/background mode: once woken, keep continuously listening until manually muted or "mute" spoken
+        if (!isActiveViewRef.current) {
+          const wakeCheck = matchWakeWord(transcript, wakeWordRef.current);
           if (wakeCheck.matched && !wakeCheck.remainder) {
             await triggerWakeGreeting(transcript);
             return;
           }
+          hasWokenSessionRef.current = true;
+          awakeUntilRef.current = Number.MAX_SAFE_INTEGER;
+          setIsAwake(true);
+          if (wakeCheck.matched) onWakeRef.current?.();
           await handleVoiceCommandRef.current(
             wakeCheck.matched && wakeCheck.remainder ? wakeCheck.remainder : transcript
           );
@@ -1498,26 +2091,33 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
         }
 
         if (listenModeRef.current === 'wakeword') {
-          const awakeNow = Date.now() < awakeUntilRef.current;
+          const awakeNow = hasWokenSessionRef.current || Date.now() < awakeUntilRef.current;
           const wakeCheck = matchWakeWord(transcript, wakeWordRef.current);
 
-          if (awakeNow && !wakeCheck.matched) {
-            awakeUntilRef.current = 0;
-            keepAwakeAfterSpeechRef.current = false;
-            setIsAwake(false);
-            await handleVoiceCommandRef.current(transcript);
+          if (awakeNow) {
+            // Already woken once: stay continuously listening and execute valid commands directly
+            if (wakeCheck.matched && !wakeCheck.remainder) {
+              await triggerWakeGreeting(transcript);
+              return;
+            }
+            awakeUntilRef.current = Number.MAX_SAFE_INTEGER;
+            await handleVoiceCommandRef.current(
+              wakeCheck.matched && wakeCheck.remainder ? wakeCheck.remainder : transcript
+            );
             return;
           }
 
           if (!wakeCheck.matched) {
-            flashStatusNote(`Heard "${transcript.slice(0, 32)}" — say "${wakeWordRef.current}"`, 2600);
+            flashStatusNote(`Heard "${transcript.slice(0, 32)}" — say "${wakeWordRef.current}" or "Hello"`, 2600);
             return;
           }
 
+          hasWokenSessionRef.current = true;
+          awakeUntilRef.current = Number.MAX_SAFE_INTEGER;
+          setIsAwake(true);
+          onWakeRef.current?.();
+
           if (wakeCheck.remainder) {
-            awakeUntilRef.current = 0;
-            keepAwakeAfterSpeechRef.current = false;
-            setIsAwake(false);
             await handleVoiceCommandRef.current(wakeCheck.remainder);
             return;
           }
@@ -1611,9 +2211,19 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     mountedRef.current = true;
     let active = true;
 
+    const resumeAudioIfSuspended = () => {
+      if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+        audioContextRef.current.resume().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', resumeAudioIfSuspended);
+    window.addEventListener('keydown', resumeAudioIfSuspended);
+
     const cleanup = () => {
       if (!active) return;
       active = false;
+      window.removeEventListener('pointerdown', resumeAudioIfSuspended);
+      window.removeEventListener('keydown', resumeAudioIfSuspended);
       if (activeGlobalMicCleanup === cleanup) {
         activeGlobalMicCleanup = null;
       }
@@ -1680,10 +2290,8 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           return;
         }
         micStreamRef.current = stream;
-        const shouldEnable =
-          !isActiveViewRef.current || listenModeRef.current !== 'ptt' || isListeningRef.current;
         stream.getAudioTracks().forEach((t) => {
-          t.enabled = shouldEnable;
+          t.enabled = isListeningRef.current && !chatDictationActiveRef.current;
         });
         setMicError(null);
 
@@ -1708,7 +2316,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
         const silentGain = audioCtx.createGain();
         silentGain.gain.value = 0;
         scriptNode.onaudioprocess = (event) => {
-          if (!active) return;
+          if (!active || chatDictationActiveRef.current) return;
           const input = event.inputBuffer.getChannelData(0);
           const copy = new Float32Array(input.length);
           copy.set(input);
@@ -1732,6 +2340,8 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
         const timeData = new Uint8Array(analyser.fftSize);
         let noiseFloor = 0.015;
         let loudFrames = 0;
+        let lastEmittedLevelStep = -1;
+        let lastEmittedAt = 0;
         const calibrationUntil = Date.now() + 350;
 
         const loop = () => {
@@ -1747,18 +2357,42 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           const visual = Math.min(1, rms * 6);
 
           const busy =
-            isSpeakingRef.current || isProcessingRef.current || isTranscribingRef.current;
-          const awakeNow = Date.now() < awakeUntilRef.current;
-          const bgStandby = !isActiveViewRef.current && !awakeNow;
-          const passiveStandby =
-            (!isListeningRef.current && listenModeRef.current !== 'ptt') || bgStandby;
-          const activeListen = isActiveViewRef.current ? isListeningRef.current : awakeNow;
+            chatDictationActiveRef.current ||
+            isSpeakingRef.current ||
+            isProcessingRef.current ||
+            isTranscribingRef.current;
+          const awakeNow = hasWokenSessionRef.current || Date.now() < awakeUntilRef.current;
+          // In unified headless mode, Chat IS the active workspace — obey listenMode directly:
+          // - handsfree: actively listens & responds to every utterance immediately
+          // - wakeword: waits for "Hey Kyro" once, then stays continuously awake until muted
+          // - ptt: manual Record button only
+          const needsWakeGate = headlessRef.current
+            ? listenModeRef.current === 'wakeword' && !awakeNow
+            : (!isActiveViewRef.current && !awakeNow) ||
+              (listenModeRef.current === 'wakeword' && !awakeNow);
+          const passiveStandby = isListeningRef.current && needsWakeGate;
+          const activeListen =
+            isListeningRef.current && !needsWakeGate && listenModeRef.current !== 'ptt';
           const canListen =
-            (activeListen || passiveStandby) && !busy && Date.now() >= cooldownUntilRef.current;
+            isListeningRef.current &&
+            (activeListen || passiveStandby) &&
+            !busy &&
+            Date.now() >= cooldownUntilRef.current;
 
-          setAudioLevel(activeListen && !busy ? visual : 0);
+          const nextLevel = activeListen && !busy ? visual : 0;
+          if (headlessRef.current) {
+            const nowMs = Date.now();
+            const step = Math.round(nextLevel * 20);
+            if (step !== lastEmittedLevelStep && (step === 0 || nowMs - lastEmittedAt >= 60)) {
+              lastEmittedLevelStep = step;
+              lastEmittedAt = nowMs;
+              window.dispatchEvent(new CustomEvent<number>(VOICE_AUDIO_LEVEL_EVENT, { detail: nextLevel }));
+            }
+          } else {
+            setAudioLevel(nextLevel);
+          }
 
-          if ((listenModeRef.current !== 'ptt' || !isActiveViewRef.current) && canListen && Date.now() >= calibrationUntil) {
+          if (listenModeRef.current !== 'ptt' && canListen && Date.now() >= calibrationUntil) {
             if (!isRecordingRef.current) {
               noiseFloor = Math.min(0.06, Math.max(0.008, noiseFloor * 0.96 + rms * 0.04));
             }
@@ -1786,7 +2420,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
               loudFrames = 0;
               if (rms < silenceThreshold && isRecordingRef.current && !silenceTimerRef.current) {
                 const waitMs = passiveStandby
-                  ? Math.min(550, silenceTimeoutRef.current)
+                  ? Math.min(420, silenceTimeoutRef.current)
                   : silenceTimeoutRef.current;
                 silenceTimerRef.current = setTimeout(() => {
                   stopRecordingQuietly();
@@ -1835,6 +2469,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           micStreamRef.current?.getAudioTracks().forEach((t) => {
             t.enabled = true;
           });
+          audioContextRef.current?.resume().catch(() => {});
         }
         startMediaRecorder(false);
       }
@@ -1845,12 +2480,13 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       setIsListening(false);
       isListeningRef.current = false;
       persistVoicePrefs({ voiceMicMuted: true });
-      stopRecordingQuietly();
+      stopRecordingQuietly(true);
+      hasWokenSessionRef.current = false;
       awakeUntilRef.current = 0;
       setIsAwake(false);
-      // Keep mic tracks enabled in handsfree/wakeword so passive local wake-word can unmute
+      // Truly silence hardware mic stream when muted
       micStreamRef.current?.getAudioTracks().forEach((t) => {
-        t.enabled = true;
+        t.enabled = false;
       });
       setAudioLevel(0);
     } else {
@@ -1861,12 +2497,14 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       micStreamRef.current?.getAudioTracks().forEach((t) => {
         t.enabled = true;
       });
+      audioContextRef.current?.resume().catch(() => {});
       cooldownUntilRef.current = Date.now() + 200;
     }
   };
 
   const handleModeChange = (nextMode: ListenMode) => {
     stopRecordingQuietly();
+    hasWokenSessionRef.current = false;
     awakeUntilRef.current = 0;
     setIsAwake(false);
     setListenMode(nextMode);
@@ -1885,6 +2523,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
   const handleStartNewVoiceChat = () => {
     stopSpeaking();
+    hasWokenSessionRef.current = false;
     keepAwakeAfterSpeechRef.current = false;
     awakeUntilRef.current = 0;
     setIsAwake(false);
@@ -1912,7 +2551,309 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
     return { label: 'Listening...', dot: 'bg-[#10B981] animate-pulse' };
   })();
 
+  const currentPhase: VoiceEngineSnapshot['phase'] = isSpeaking
+    ? 'speaking'
+    : isTranscribing
+      ? 'transcribing'
+      : isProcessing
+        ? 'thinking'
+        : isRecording
+          ? 'recording'
+          : 'listening';
+
+  useEffect(() => {
+    if (!onSnapshotChange) return;
+    onSnapshotChange({
+      phase: currentPhase,
+      label: statusInfo.label,
+      caption: liveCaption,
+      isListening,
+      isRecording,
+      isTranscribing,
+      isProcessing,
+      isSpeaking,
+      isAwake,
+      listenMode,
+      wakeWord,
+      voiceSpeechEnabled,
+      micError,
+      statusNote,
+    });
+  }, [
+    onSnapshotChange,
+    currentPhase,
+    statusInfo.label,
+    liveCaption,
+    isListening,
+    isRecording,
+    isTranscribing,
+    isProcessing,
+    isSpeaking,
+    isAwake,
+    listenMode,
+    wakeWord,
+    voiceSpeechEnabled,
+    micError,
+    statusNote,
+  ]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      primaryAction: () => {
+        handlePrimaryAction();
+      },
+      toggleMic: () => {
+        if (listenModeRef.current === 'ptt') {
+          handlePrimaryAction();
+          return;
+        }
+        if (isListeningRef.current) {
+          setIsListening(false);
+          isListeningRef.current = false;
+          persistVoicePrefs({ voiceMicMuted: true });
+          stopRecordingQuietly(true);
+          hasWokenSessionRef.current = false;
+          awakeUntilRef.current = 0;
+          setIsAwake(false);
+          micStreamRef.current?.getAudioTracks().forEach((t) => {
+            t.enabled = false;
+          });
+          setAudioLevel(0);
+          window.dispatchEvent(new CustomEvent<number>(VOICE_AUDIO_LEVEL_EVENT, { detail: 0 }));
+        } else {
+          setIsListening(true);
+          isListeningRef.current = true;
+          persistVoicePrefs({ voiceMicMuted: false });
+          stopRecordingQuietly();
+          micStreamRef.current?.getAudioTracks().forEach((t) => {
+            t.enabled = true;
+          });
+          cooldownUntilRef.current = Date.now() + 200;
+        }
+      },
+      unmuteAndActivate: () => {
+        if (!isListeningRef.current) {
+          setIsListening(true);
+          isListeningRef.current = true;
+          persistVoicePrefs({ voiceMicMuted: false });
+          stopRecordingQuietly();
+          micStreamRef.current?.getAudioTracks().forEach((t) => {
+            t.enabled = true;
+          });
+          cooldownUntilRef.current = Date.now() + 200;
+        }
+        if (
+          listenModeRef.current === 'ptt' &&
+          !isRecordingRef.current &&
+          !isProcessingRef.current &&
+          !isTranscribingRef.current
+        ) {
+          startMediaRecorder(false);
+        }
+      },
+      stopSpeaking: () => {
+        stopSpeaking();
+      },
+      toggleSpeechOutput: () => {
+        const next = !voiceSpeechEnabledRef.current;
+        setVoiceSpeechEnabled(next);
+        voiceSpeechEnabledRef.current = next;
+        const current = loadStoredSettings() || {};
+        saveStoredSettings({ ...current, autoSpeak: next });
+        if (!next) stopSpeaking();
+      },
+    }),
+    [handlePrimaryAction, startMediaRecorder, stopRecordingQuietly, stopSpeaking]
+  );
+
   const orbScale = 1 + (isSpeaking ? 0.08 : isRecording ? 0.05 + audioLevel * 0.14 : audioLevel * 0.06);
+
+  if (headless) {
+    return null;
+  }
+
+  if (drawerMode) {
+    return (
+      <div className="flex-1 flex flex-col select-none relative overflow-hidden font-sans h-full">
+        {/* Compact Drawer Header */}
+        <div className="h-12 px-4 border-b border-[#EBE5DC] dark:border-[#242424] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-bold text-[#18181B] dark:text-[#ECECEC] shrink-0">
+              Voice
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !voiceSpeechEnabled;
+                setVoiceSpeechEnabled(next);
+                voiceSpeechEnabledRef.current = next;
+                if (!next) stopSpeaking();
+              }}
+              title={voiceSpeechEnabled ? 'Mute voice output' : 'Enable voice output'}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                voiceSpeechEnabled
+                  ? 'text-[#18181B] bg-[#EFE9DF] dark:text-[#ECECEC] dark:bg-[#2A2A2A]'
+                  : 'text-[#71717A] hover:text-[#18181B] hover:bg-[#EFE9DF] dark:hover:bg-[#242424]'
+              }`}
+            >
+              {voiceSpeechEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={onBackToChat}
+              title="Close voice drawer"
+              className="p-1.5 rounded-lg text-[#71717A] hover:text-[#18181B] hover:bg-[#EFE9DF] dark:hover:text-[#ECECEC] dark:hover:bg-[#242424] transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Drawer Body */}
+        <div className="flex-1 flex flex-col items-center justify-between p-5 gap-4 overflow-y-auto no-scrollbar min-h-0">
+          {/* Status Pill + Interactive Orb + Equalizer */}
+          <div className="flex flex-col items-center justify-center my-auto gap-5 w-full">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#FFFFFF] dark:bg-[#212121] border border-[#EAE4DB] dark:border-[#2E2E2E] text-xs font-medium text-[#18181B] dark:text-[#ECECEC]">
+              <span className={`w-2 h-2 rounded-full ${statusInfo.dot}`} />
+              <span>{statusInfo.label}</span>
+            </div>
+
+            <div className="relative flex items-center justify-center w-40 h-40">
+              {!micError && (isListening || isRecording || isSpeaking || isAwake) ? (
+                <div
+                  className={`absolute w-32 h-32 rounded-full border-2 pointer-events-none ${
+                    isSpeaking || isAwake
+                      ? 'border-[#2563EB]/55 kyro-ring-pulse-fast'
+                      : isRecording
+                        ? 'border-[#EF4444]/60 kyro-ring-pulse-fast'
+                        : 'border-[#10B981]/45 kyro-ring-pulse'
+                  }`}
+                />
+              ) : (
+                <div className="absolute w-32 h-32 rounded-full border border-[#E5DFD5] dark:border-[#2A2A2A] pointer-events-none" />
+              )}
+
+              <button
+                type="button"
+                onClick={handlePrimaryAction}
+                title={
+                  isSpeaking
+                    ? 'Stop speaking'
+                    : listenMode === 'ptt'
+                      ? isRecording
+                        ? 'Stop & send'
+                        : 'Start recording'
+                      : isListening
+                        ? 'Mute mic'
+                        : 'Unmute mic'
+                }
+                className="relative w-24 h-24 rounded-full flex items-center justify-center cursor-pointer transition-transform duration-100 focus:outline-none"
+                style={{
+                  transform: `scale(${orbScale})`,
+                  background: isSpeaking
+                    ? 'linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%)'
+                    : isRecording
+                      ? 'linear-gradient(135deg, #DC2626 0%, #991B1B 100%)'
+                      : isListening
+                        ? 'linear-gradient(135deg, #27272A 0%, #18181B 100%)'
+                        : '#3F3F46',
+                }}
+              >
+                <div className="flex items-center gap-1 h-8">
+                  {[0.5, 0.85, 1.15, 0.8, 0.45].map((factor, idx) => {
+                    const isWorking = isTranscribing || isProcessing;
+                    const active = !micError && (isSpeaking || isRecording || isListening || isWorking);
+                    const baseHeight = isSpeaking
+                      ? 18 + factor * 10
+                      : isRecording
+                        ? 14 + factor * 12 + audioLevel * 14
+                        : isWorking
+                          ? 12 + factor * 8
+                          : isListening
+                            ? 10 + factor * 8 + audioLevel * 16
+                            : 4;
+                    return (
+                      <span
+                        key={idx}
+                        className="w-1.5 rounded-full bg-white transition-all duration-100"
+                        style={{
+                          height: `${Math.max(4, Math.min(30, baseHeight))}px`,
+                          opacity: active ? 0.94 : 0.35,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              </button>
+            </div>
+
+            <div className="w-full text-center space-y-1 px-2">
+              {liveCaption && (
+                <p className="text-xs text-[#18181B] dark:text-[#ECECEC] leading-relaxed line-clamp-3">
+                  {liveCaption}
+                </p>
+              )}
+              <p className="text-[11px] text-[#8E887F] dark:text-[#8A8A8A] leading-snug">
+                {micError ||
+                  statusNote ||
+                  (!isListening
+                    ? `Muted — click Unmute or say "${wakeWord}"`
+                    : `Say "${wakeWord}" — replies appear live in Chat`)}
+              </p>
+            </div>
+          </div>
+
+          {/* Primary Action Button */}
+          <button
+            type="button"
+            onClick={handlePrimaryAction}
+            className={`w-full py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0 ${
+              isSpeaking
+                ? 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] dark:bg-[#172554]/60 dark:text-[#60A5FA] dark:border-[#1E3A8A]'
+                : isRecording && listenMode === 'ptt'
+                  ? 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]'
+                  : !isListening
+                    ? 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] dark:bg-[#2A1414] dark:text-[#F87171] dark:border-[#522222]'
+                    : 'bg-[#18181B] text-white hover:bg-[#27272A] dark:bg-[#ECECEC] dark:text-[#171717] dark:hover:bg-white'
+            }`}
+          >
+            {isSpeaking ? (
+              <>
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Stop Speaking</span>
+              </>
+            ) : listenMode === 'ptt' ? (
+              isRecording ? (
+                <>
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>Stop & Send</span>
+                </>
+              ) : (
+                <>
+                  <Mic className="w-3.5 h-3.5" />
+                  <span>Start Recording</span>
+                </>
+              )
+            ) : isListening ? (
+              <>
+                <MicOff className="w-3.5 h-3.5" />
+                <span>Mute Mic</span>
+              </>
+            ) : (
+              <>
+                <Mic className="w-3.5 h-3.5" />
+                <span>Unmute Mic</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 flex flex-col select-none relative overflow-hidden font-sans h-full">
@@ -1993,7 +2934,21 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           <VoiceDropdown
             voices={availableVoices}
             selectedVoiceId={selectedVoice}
-            onSelectVoice={setSelectedVoice}
+            selectedEngine={ttsProvider as TTSEngineId}
+            onSelectEngine={(nextEngine) => {
+              setTtsProvider(nextEngine);
+              ttsProviderRef.current = nextEngine;
+              turnLockedVoiceRef.current = null;
+              const current = loadStoredSettings() || {};
+              saveStoredSettings({ ...current, ttsProvider: nextEngine });
+            }}
+            onSelectVoice={(nextVoice) => {
+              setSelectedVoice(nextVoice);
+              selectedVoiceRef.current = nextVoice;
+              turnLockedVoiceRef.current = null;
+              const current = loadStoredSettings() || {};
+              saveStoredSettings({ ...current, selectedVoice: nextVoice });
+            }}
           />
 
           <ModelDropdown
@@ -2090,36 +3045,39 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
                         : '#3F3F46',
                 }}
               >
-                {isTranscribing || isProcessing ? (
-                  <Loader2 className="w-7 h-7 text-[#FBBF24] animate-spin" />
-                ) : (
-                  <div className="flex items-center gap-1.5 h-10">
-                    {[0.5, 0.85, 1.15, 0.8, 0.45].map((factor, idx) => {
-                      const active = !micError && (isSpeaking || isRecording || isListening);
-                      const baseHeight = isSpeaking
-                        ? 22 + factor * 12
-                        : isRecording
-                          ? 18 + factor * 14 + audioLevel * 18
+                <div className="flex items-center gap-1.5 h-10">
+                  {[0.5, 0.85, 1.15, 0.8, 0.45].map((factor, idx) => {
+                    const isWorking = isTranscribing || isProcessing;
+                    const active = !micError && (isSpeaking || isRecording || isListening || isWorking);
+                    const baseHeight = isSpeaking
+                      ? 22 + factor * 12
+                      : isRecording
+                        ? 18 + factor * 14 + audioLevel * 18
+                        : isWorking
+                          ? 14 + factor * 11
                           : isListening
                             ? 12 + factor * 10 + audioLevel * 22
                             : 4;
-                      return (
-                        <span
-                          key={idx}
-                          className={`w-1.5 rounded-full bg-white transition-all duration-75 ${
-                            active ? 'kyro-wave-bar' : ''
-                          }`}
-                          style={{
-                            height: `${Math.max(4, Math.min(36, baseHeight))}px`,
-                            opacity: active ? 0.94 : 0.35,
-                            animationDelay: active ? `${idx * 0.14}s` : undefined,
-                            animationDuration: isSpeaking || isRecording ? '0.68s' : '1.25s',
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
+                    return (
+                      <span
+                        key={idx}
+                        className={`w-1.5 rounded-full transition-all duration-100 ${
+                          isWorking ? 'bg-[#FEF3C7]' : 'bg-white'
+                        } ${active ? 'kyro-wave-bar' : ''}`}
+                        style={{
+                          height: `${Math.max(4, Math.min(36, baseHeight))}px`,
+                          opacity: active ? 0.94 : 0.35,
+                          animationDelay: active ? `${idx * 0.14}s` : undefined,
+                          animationDuration: isSpeaking || isRecording
+                            ? '0.68s'
+                            : isWorking
+                              ? '0.88s'
+                              : '1.25s',
+                        }}
+                      />
+                    );
+                  })}
+                </div>
               </button>
             </div>
 
@@ -2128,11 +3086,10 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
               <div className="h-7 flex items-center justify-center gap-1" aria-hidden="true">
                 {[0.28, 0.4, 0.56, 0.72, 0.88, 0.98, 1, 0.92, 1, 0.96, 0.82, 0.68, 0.52, 0.38, 0.28].map(
                   (envelope, idx) => {
+                    const isWorking = isTranscribing || isProcessing;
                     const waveActive =
                       !micError &&
-                      !isTranscribing &&
-                      !isProcessing &&
-                      (isSpeaking || isRecording || isListening);
+                      (isSpeaking || isRecording || isListening || isWorking);
                     const isCalmMuted = !waveActive;
                     const barHeight = isCalmMuted
                       ? 3
@@ -2140,12 +3097,14 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
                         ? Math.round(8 + envelope * 18)
                         : isRecording
                           ? Math.round(7 + envelope * 14 + audioLevel * 12 * envelope)
-                          : Math.round(6 + envelope * 10 + audioLevel * 16 * envelope);
+                          : isWorking
+                            ? Math.round(6 + envelope * 12)
+                            : Math.round(6 + envelope * 10 + audioLevel * 16 * envelope);
                     const barColor = isCalmMuted
                       ? 'bg-[#D6CEC2] dark:bg-[#3A3A3A]'
                       : isRecording
                         ? 'bg-[#EF4444]'
-                        : isSpeaking || isAwake
+                        : isSpeaking || isAwake || isWorking
                           ? 'bg-[#F59E0B]'
                           : 'bg-[#10B981]';
                     return (
@@ -2247,7 +3206,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
             className={`flex-1 px-5 py-5 select-text ${
               dialogue.length === 0 && !isRecording && !isTranscribing
                 ? 'overflow-hidden flex items-center justify-center'
-                : 'overflow-y-auto space-y-6'
+                : 'overflow-y-auto no-scrollbar space-y-6'
             }`}
           >
             {dialogue.length === 0 && !isRecording && !isTranscribing && (
@@ -2378,4 +3337,6 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
       </div>
     </div>
   );
-};
+});
+
+VoiceAssistantView.displayName = 'VoiceAssistantView';
