@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>Cairo Cursor Overlay</title>
+    <title>Kyro Cursor Overlay</title>
     <style>
       html, body {
         margin: 0;
@@ -22,23 +22,48 @@
         top: 0;
         left: 0;
         transform: translate3d(-200px, -200px, 0);
-        transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+        transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
         opacity: 0;
         will-change: transform, opacity;
+      }
+
+      #cursor-wrap.no-transition {
+        transition: none !important;
       }
 
       #cursor-wrap.visible {
         opacity: 1;
       }
 
-      #ripple {
+      #launch-ring {
         position: absolute;
         top: -18px;
         left: -18px;
         width: 36px;
         height: 36px;
         border-radius: 9999px;
-        border: 2.5px solid #38bdf8;
+        border: 1.5px solid rgba(24, 24, 27, 0.35);
+        opacity: 0;
+        transform: scale(0.35);
+      }
+
+      #launch-ring.burst {
+        animation: launch-burst 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+
+      @keyframes launch-burst {
+        0% { opacity: 0.78; transform: scale(0.32); }
+        100% { opacity: 0; transform: scale(1.85); }
+      }
+
+      #ripple {
+        position: absolute;
+        top: -16px;
+        left: -16px;
+        width: 32px;
+        height: 32px;
+        border-radius: 9999px;
+        border: 1.5px solid rgba(24, 24, 27, 0.45);
         opacity: 0;
         transform: scale(0.25);
       }
@@ -50,6 +75,43 @@
       @keyframes click-ripple {
         0% { opacity: 0.95; transform: scale(0.25); }
         100% { opacity: 0; transform: scale(1.95); }
+      }
+
+      /* Handles emerge / dock-in / pause breathing without disturbing wrap position or slot hotspot */
+      #motion-inner {
+        position: absolute;
+        top: 0;
+        left: 0;
+        transform-origin: 0 0;
+        will-change: transform, opacity;
+      }
+
+      #motion-inner.emerging {
+        animation: cursor-emerge 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+
+      @keyframes cursor-emerge {
+        0% { opacity: 0.95; transform: scale(0.58) rotate(0deg); }
+        60% { opacity: 1; transform: scale(1.12) rotate(2deg); }
+        100% { opacity: 1; transform: scale(1) rotate(0deg); }
+      }
+
+      #motion-inner.docking {
+        animation: cursor-dock-in 210ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+      }
+
+      @keyframes cursor-dock-in {
+        0% { opacity: 1; transform: scale(1) rotate(0deg); }
+        100% { opacity: 0.95; transform: scale(0.58) rotate(0deg); }
+      }
+
+      #motion-inner.paused-pulse {
+        animation: cursor-pause-pulse 1.6s ease-in-out infinite;
+      }
+
+      @keyframes cursor-pause-pulse {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(0.92); opacity: 0.72; }
       }
 
       #pointer-slot {
@@ -66,39 +128,40 @@
 
       #arrow-svg {
         display: block;
-        width: 36px;
-        height: 36px;
-        filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.34));
+        width: 28px;
+        height: 28px;
+        filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.28));
       }
 
       #custom-img {
         display: none;
-        width: 36px;
-        height: 36px;
+        width: 28px;
+        height: 28px;
         object-fit: contain;
-        filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.32));
+        filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.26));
       }
 
-      /* Single-line status pill directly underneath the moving cursor */
+      /* Clean monochrome status pill directly underneath the moving cursor */
       #label {
         position: absolute;
-        top: 38px;
-        left: 2px;
+        top: 30px;
+        left: 4px;
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        background: rgba(15, 23, 42, 0.9);
-        color: #f8fafc;
+        background: rgba(24, 24, 27, 0.92);
+        color: #f4f4f5;
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
+        letter-spacing: 0.01em;
         line-height: 1;
         padding: 5px 10px;
         border-radius: 9999px;
-        border: 1px solid rgba(56, 189, 248, 0.55);
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 6px 16px rgba(0, 0, 0, 0.24);
         backdrop-filter: blur(10px);
         white-space: nowrap;
-        max-width: 240px;
+        max-width: 250px;
         overflow: hidden;
         text-overflow: ellipsis;
       }
@@ -108,10 +171,10 @@
       }
 
       .dot {
-        width: 6px;
-        height: 6px;
+        width: 5px;
+        height: 5px;
         border-radius: 9999px;
-        background: #38bdf8;
+        background: #10b981;
         flex-shrink: 0;
       }
 
@@ -124,35 +187,41 @@
   </head>
   <body>
     <div id="cursor-wrap">
+      <div id="launch-ring"></div>
       <div id="ripple"></div>
-      <div id="pointer-slot">
-        <!-- Proper sharp Skydive-style pointer arrow (tip aligned precisely at 0,0) -->
-        <svg id="arrow-svg" viewBox="0 0 32 32" fill="none">
-          <defs>
-            <linearGradient id="skyGrad" x1="1" y1="1" x2="24" y2="26" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#38BDF8" />
-              <stop offset="100%" stop-color="#0284C7" />
-            </linearGradient>
-            <linearGradient id="amberGrad" x1="1" y1="1" x2="24" y2="26" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#27272A" />
-              <stop offset="100%" stop-color="#09090B" />
-            </linearGradient>
-            <linearGradient id="emeraldGrad" x1="1" y1="1" x2="24" y2="26" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#34D399" />
-              <stop offset="100%" stop-color="#059669" />
-            </linearGradient>
-          </defs>
-          <!-- Clean crisp tapered arrow: tip sits directly at (0.8, 0.8) -->
-          <path
-            id="arrow-path"
-            d="M0.8 0.8L23.5 11.4C24.8 12.0 24.6 13.9 23.2 14.3L14.4 16.5L10.6 24.9C10.0 26.2 8.1 26.0 7.7 24.6L0.8 0.8Z"
-            fill="url(#skyGrad)"
-            stroke="#FFFFFF"
-            stroke-width="2"
-            stroke-linejoin="round"
-          />
-        </svg>
-        <img id="custom-img" alt="cursor" />
+      <div id="motion-inner">
+        <div id="pointer-slot">
+          <!-- Sleek crisp monochrome pointer arrow (tip aligned precisely at 0,0) -->
+          <svg id="arrow-svg" viewBox="0 0 28 28" fill="none">
+            <defs>
+              <linearGradient id="obsidianGrad" x1="1" y1="1" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#27272A" />
+                <stop offset="100%" stop-color="#09090B" />
+              </linearGradient>
+              <linearGradient id="skyGrad" x1="1" y1="1" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#3F3F46" />
+                <stop offset="100%" stop-color="#18181B" />
+              </linearGradient>
+              <linearGradient id="amberGrad" x1="1" y1="1" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#27272A" />
+                <stop offset="100%" stop-color="#09090B" />
+              </linearGradient>
+              <linearGradient id="emeraldGrad" x1="1" y1="1" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#34D399" />
+                <stop offset="100%" stop-color="#059669" />
+              </linearGradient>
+            </defs>
+            <path
+              id="arrow-path"
+              d="M0.8 0.8L20.5 10.2C21.6 10.7 21.4 12.3 20.2 12.7L12.6 14.5L9.4 21.7C8.9 22.8 7.3 22.6 6.9 21.4L0.8 0.8Z"
+              fill="url(#obsidianGrad)"
+              stroke="#FFFFFF"
+              stroke-width="1.65"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <img id="custom-img" alt="cursor" />
+        </div>
       </div>
       <div id="label" class="hidden">
         <span class="dot" id="label-dot"></span>
@@ -162,7 +231,9 @@
 
     <script>
       const wrap = document.getElementById('cursor-wrap');
+      const inner = document.getElementById('motion-inner');
       const slot = document.getElementById('pointer-slot');
+      const launchRing = document.getElementById('launch-ring');
       const arrowSvg = document.getElementById('arrow-svg');
       const arrowPath = document.getElementById('arrow-path');
       const customImg = document.getElementById('custom-img');
@@ -171,12 +242,14 @@
       const labelDot = document.getElementById('label-dot');
       const labelText = document.getElementById('label-text');
       let clickTimer = null;
+      let dockTimer = null;
+      let currentAccent = '#10B981';
 
       const PRESET_STYLES = {
-        'sky-arrow': { fill: 'url(#skyGrad)', stroke: '#FFFFFF', accent: '#38BDF8' },
-        'obsidian-amber': { fill: 'url(#amberGrad)', stroke: '#F59E0B', accent: '#F59E0B' },
-        'classic-light': { fill: '#FFFFFF', stroke: '#18181B', accent: '#38BDF8' },
-        'neon-emerald': { fill: 'url(#emeraldGrad)', stroke: '#FFFFFF', accent: '#10B981' },
+        'sky-arrow': { fill: 'url(#obsidianGrad)', stroke: '#FFFFFF', accent: '#10B981', border: 'rgba(255, 255, 255, 0.14)', ripple: 'rgba(24, 24, 27, 0.45)' },
+        'obsidian-amber': { fill: 'url(#amberGrad)', stroke: '#FFFFFF', accent: '#F59E0B', border: 'rgba(255, 255, 255, 0.16)', ripple: 'rgba(24, 24, 27, 0.5)' },
+        'classic-light': { fill: '#FFFFFF', stroke: '#18181B', accent: '#18181B', border: 'rgba(255, 255, 255, 0.14)', ripple: 'rgba(24, 24, 27, 0.4)' },
+        'neon-emerald': { fill: 'url(#emeraldGrad)', stroke: '#FFFFFF', accent: '#10B981', border: 'rgba(255, 255, 255, 0.16)', ripple: 'rgba(16, 185, 129, 0.55)' },
       };
 
       function applyStyle(styleId, customUrl, hotspotX, hotspotY) {
@@ -187,9 +260,11 @@
           const hx = Number.isFinite(Number(hotspotX)) ? Number(hotspotX) : 0;
           const hy = Number.isFinite(Number(hotspotY)) ? Number(hotspotY) : 0;
           slot.style.transform = `translate3d(${-hx}px, ${-hy}px, 0)`;
-          ripple.style.borderColor = '#38BDF8';
-          label.style.borderColor = 'rgba(56, 189, 248, 0.55)';
-          labelDot.style.background = '#38BDF8';
+          ripple.style.borderColor = 'rgba(24, 24, 27, 0.45)';
+          launchRing.style.borderColor = 'rgba(24, 24, 27, 0.35)';
+          label.style.borderColor = 'rgba(255, 255, 255, 0.14)';
+          currentAccent = '#10B981';
+          labelDot.style.background = currentAccent;
           return;
         }
         customImg.style.display = 'none';
@@ -197,11 +272,25 @@
         const st = PRESET_STYLES[styleId] || PRESET_STYLES['sky-arrow'];
         arrowPath.setAttribute('fill', st.fill);
         arrowPath.setAttribute('stroke', st.stroke);
-        // Align exact tip (0.8, 0.8) onto (0, 0) hotspot
         slot.style.transform = 'translate3d(-1px, -1px, 0)';
-        ripple.style.borderColor = st.accent;
-        label.style.borderColor = `${st.accent}99`;
-        labelDot.style.background = st.accent;
+        ripple.style.borderColor = st.ripple;
+        launchRing.style.borderColor = st.ripple;
+        label.style.borderColor = st.border;
+        currentAccent = st.accent;
+        labelDot.style.background = currentAccent;
+      }
+
+      function clearMotionTimers() {
+        if (dockTimer) {
+          clearTimeout(dockTimer);
+          dockTimer = null;
+        }
+      }
+
+      function triggerRing(el) {
+        el.classList.remove('burst');
+        void el.offsetWidth;
+        el.classList.add('burst');
       }
 
       window.addEventListener('DOMContentLoaded', () => {
@@ -209,9 +298,13 @@
         if (!window.electronAPI?.on) return;
         window.electronAPI.on('kyro:cursor-render', (payload) => {
           if (!payload || !payload.visible) {
+            clearMotionTimers();
+            inner.classList.remove('emerging', 'docking', 'paused-pulse');
             wrap.classList.remove('visible');
             return;
           }
+
+          clearMotionTimers();
           if (payload.cursorStyle) {
             applyStyle(
               payload.cursorStyle,
@@ -220,10 +313,59 @@
               payload.cursorHotspotY
             );
           }
+
+          const phase = payload.phase || 'move';
           const x = Math.round(Number(payload.x) || 0);
           const y = Math.round(Number(payload.y) || 0);
-          wrap.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-          wrap.classList.add('visible');
+
+          if (phase === 'emerge') {
+            // Snap cleanly onto the resting bay center before springing outward
+            wrap.classList.add('no-transition');
+            wrap.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+            void wrap.offsetWidth;
+            wrap.classList.remove('no-transition');
+            wrap.style.transition = '';
+            wrap.classList.add('visible');
+
+            inner.classList.remove('docking', 'paused-pulse', 'emerging');
+            void inner.offsetWidth;
+            inner.classList.add('emerging');
+            triggerRing(launchRing);
+          } else if (phase === 'return') {
+            const glideMs = Number.isFinite(Number(payload.durationMs))
+              ? Number(payload.durationMs)
+              : 380;
+            inner.classList.remove('emerging', 'paused-pulse', 'docking');
+            label.classList.add('hidden');
+            wrap.style.transition = `transform ${glideMs}ms cubic-bezier(0.32, 0.72, 0, 1), opacity 180ms ease`;
+            wrap.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+            wrap.classList.add('visible');
+            // Settle into resting bay right as glide completes
+            dockTimer = setTimeout(() => {
+              dockTimer = null;
+              inner.classList.remove('docking');
+              void inner.offsetWidth;
+              inner.classList.add('docking');
+              triggerRing(launchRing);
+            }, Math.max(80, glideMs - 110));
+            return;
+          } else {
+            const glideMs = Number.isFinite(Number(payload.durationMs))
+              ? Number(payload.durationMs)
+              : 300;
+            wrap.style.transition = `transform ${glideMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease`;
+            wrap.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+            wrap.classList.add('visible');
+            inner.classList.remove('emerging', 'docking');
+          }
+
+          if (phase === 'paused') {
+            labelDot.style.background = '#F59E0B';
+            inner.classList.add('paused-pulse');
+          } else {
+            labelDot.style.background = currentAccent;
+            inner.classList.remove('paused-pulse');
+          }
 
           const text = payload.label ? String(payload.label).trim() : '';
           if (text) {
@@ -233,7 +375,7 @@
             label.classList.add('hidden');
           }
 
-          if (payload.clicking) {
+          if (payload.clicking && phase !== 'paused') {
             wrap.classList.add('clicking');
             ripple.classList.remove('ping');
             void ripple.offsetWidth;
