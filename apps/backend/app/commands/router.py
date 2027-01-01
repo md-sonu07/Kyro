@@ -50,6 +50,16 @@ WAKE_PREFIX_RE = re.compile(
 )
 
 
+POLITE_PREFIX_RE = re.compile(
+    r"^(?:(?:please|kindly|can\s+you|could\s+you|would\s+you|will\s+you|just)\s+)+",
+    re.IGNORECASE,
+)
+POLITE_SUFFIX_RE = re.compile(
+    r"\s+(?:please|for\s+me|right\s+now|now)$",
+    re.IGNORECASE,
+)
+
+
 def _strip_edge_punct(value: str) -> str:
     return re.sub(r"^[\s.,!?;:।\"']+|[\s.,!?;:।\"']+$", "", value)
 
@@ -69,6 +79,15 @@ class CommandRouter:
                 )
             raw_text = remainder_raw
             text = remainder_raw
+
+        stripped_cmd = _strip_edge_punct(raw_text)
+        polite_match = POLITE_PREFIX_RE.match(stripped_cmd)
+        if polite_match:
+            stripped_cmd = _strip_edge_punct(stripped_cmd[polite_match.end():])
+        stripped_cmd = _strip_edge_punct(POLITE_SUFFIX_RE.sub("", stripped_cmd))
+        if stripped_cmd:
+            raw_text = stripped_cmd
+            text = stripped_cmd
 
         clean = _strip_edge_punct(raw_text.lower())
         
@@ -151,16 +170,18 @@ class CommandRouter:
         if clean in ["system info", "system specs", "hardware specs", "mac specs", "system status", "specs", "computer specs"]:
             return ParsedIntent(intent_type=IntentType.SYSTEM_COMMAND, action_name="system_stats")
 
-        # 8. Check App Launching ("open chrome", "launch vscode", "start spotify")
-        app_match = re.match(r"^(?:open|launch|start)\s+([a-zA-Z0-9\s]+)$", clean)
+        # 8. Check App Launching ("open chrome", "launch vscode", "start spotify", "open mac settings")
+        app_match = re.match(r"^(?:open|launch|start)\s+(?:the\s+|my\s+)?([a-zA-Z0-9\s]+)$", clean)
         if app_match:
             target = app_match.group(1).strip()
+            if target in ("mac settings", "mac setting", "system settings", "system setting", "system preferences"):
+                target = "System Settings"
             # Check if it's a domain shortcut first (e.g. "open youtube", "open github")
-            if target in DOMAIN_SHORTCUTS:
+            if target.lower() in DOMAIN_SHORTCUTS:
                 return ParsedIntent(
                     intent_type=IntentType.OPEN_URL,
                     action_name="open_url",
-                    params={"url": DOMAIN_SHORTCUTS[target]},
+                    params={"url": DOMAIN_SHORTCUTS[target.lower()]},
                 )
             # Check if target is a known app or app query
             return ParsedIntent(

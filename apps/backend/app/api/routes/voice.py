@@ -120,12 +120,16 @@ async def transcribe_audio(request: Request):
         logger.warning(f"[Voice STT] Audio payload too small ({len(audio_bytes) if audio_bytes else 0} bytes). Ignoring.")
         return {"text": "", "success": False, "reason": "empty_audio"}
 
+    mode = (request.headers.get("x-stt-mode") or "default").strip().lower()
+    is_partial = (request.headers.get("x-stt-partial") or "").strip().lower() in ("1", "true", "yes")
     ctx = STTRequestContext(
         audio_bytes=audio_bytes,
         content_type=content_type,
         language=request.headers.get("x-stt-language") or "en-US",
         preferred_provider=request.headers.get("x-stt-provider") or "auto",
         preferred_model_pack=request.headers.get("x-stt-model-pack") or None,
+        mode=mode,
+        is_partial=is_partial,
         gemini_api_key=request.headers.get("x-gemini-api-key"),
         groq_api_key=request.headers.get("x-groq-api-key"),
         openai_api_key=request.headers.get("x-openai-api-key"),
@@ -134,17 +138,19 @@ async def transcribe_audio(request: Request):
         custom_model=request.headers.get("x-custom-stt-model"),
     )
     result = await stt_router.transcribe(ctx)
-    activity_log.record(
-        category="stt",
-        action="transcribe",
-        summary=result.text[:160] if result.text else f"({result.message or 'silence'})",
-        provider=result.engine or ctx.preferred_provider,
-        status="ok" if result.success else "error",
-        latency_ms=result.latency_ms,
-        details={
-            "language": result.language or ctx.language,
-            "audio_bytes": len(audio_bytes),
-            "message": result.message,
-        },
-    )
+    if not ctx.is_partial:
+        activity_log.record(
+            category="stt",
+            action="transcribe",
+            summary=result.text[:160] if result.text else f"({result.message or 'silence'})",
+            provider=result.engine or ctx.preferred_provider,
+            status="ok" if result.success else "error",
+            latency_ms=result.latency_ms,
+            details={
+                "language": result.language or ctx.language,
+                "mode": ctx.mode,
+                "audio_bytes": len(audio_bytes),
+                "message": result.message,
+            },
+        )
     return result.model_dump()

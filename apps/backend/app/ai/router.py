@@ -87,6 +87,10 @@ class AIRouter:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         extra_headers: Optional[Dict[str, str]] = None,
+        voice_mode: bool = False,
+        num_ctx: Optional[int] = None,
+        think: Optional[bool] = None,
+        keep_alive: Optional[str] = None,
     ) -> AsyncGenerator[AIResponseChunk, None]:
         provider = await self.get_active_provider(
             provider_name,
@@ -111,6 +115,17 @@ class AIRouter:
                 kwargs["max_tokens"] = max_tokens
             if extra_headers:
                 kwargs["extra_headers"] = extra_headers
+
+        if provider.name == "ollama":
+            kwargs["keep_alive"] = keep_alive or "15m"
+            if num_ctx is not None:
+                kwargs["num_ctx"] = num_ctx
+            elif voice_mode:
+                kwargs["num_ctx"] = 2048
+            if think is not None:
+                kwargs["think"] = think
+            elif voice_mode:
+                kwargs["think"] = False
 
         prepared = self.prepare_messages(messages, system_prompt)
         did_fallback = bool(provider_name) and not use_overrides

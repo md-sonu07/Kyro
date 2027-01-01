@@ -56,7 +56,15 @@ def test_models_api_unknown_pack_404():
         "tinyasr-indic-south",
         "tinyasr-vad",
         "piper-hi-rohan",
+        "mithi-tiny",
+        "mithi-v1-edge",
     }.issubset(ids)
+    assert "mithi" in body["engines"]
+
+    mithi_tiny = next(m for m in body["models"] if m["id"] == "mithi-tiny")
+    mithi_edge = next(m for m in body["models"] if m["id"] == "mithi-v1-edge")
+    assert mithi_tiny["engine"] == "mithi" and mithi_tiny["category"] == "tts"
+    assert mithi_edge["engine"] == "mithi" and mithi_edge["category"] == "tts"
 
     rohan = next(m for m in body["models"] if m["id"] == "piper-hi-rohan")
     assert rohan["preview_url"] and rohan["sample_input"]
@@ -134,3 +142,55 @@ def test_custom_url_pack_and_validation(tmp_path):
 
     assert mgr.delete_pack(pack.id) is True
     assert mgr.get_pack(pack.id) is None
+
+
+def test_mithi_per_pack_directory_isolation_and_delete(tmp_path):
+    mithi_dir = tmp_path / "mithi"
+    tiny_dir = mithi_dir / "mithi-tiny"
+    edge_dir = mithi_dir / "mithi-v1-edge"
+    tiny_dir.mkdir(parents=True)
+    edge_dir.mkdir(parents=True)
+
+    (tiny_dir / "run.py").write_text("# tiny\n", encoding="utf-8")
+    (tiny_dir / "decoder.safetensors").write_bytes(b"tiny-weights")
+    (edge_dir / "run.py").write_text("# edge\n", encoding="utf-8")
+    (edge_dir / "decoder.safetensors").write_bytes(b"edge-weights")
+
+    specs = [
+        ModelPackSpec(
+            id="mithi-tiny",
+            name="Mithi Tiny",
+            category="tts",
+            engine="mithi",
+            model_ref="mithi-tiny",
+            language="hi/en/indic",
+            size_bytes=10 * 1024 * 1024,
+            description="Tiny",
+            hf_repo="Oomni/mithi-tiny",
+            assets=[],
+        ),
+        ModelPackSpec(
+            id="mithi-v1-edge",
+            name="Mithi v1 Edge",
+            category="tts",
+            engine="mithi",
+            model_ref="mithi-v1-edge",
+            language="hi/en/indic",
+            size_bytes=39 * 1024 * 1024,
+            description="Edge",
+            hf_repo="Oomni/mithi-v1-edge",
+            assets=[],
+        ),
+    ]
+    mgr = ModelManager(catalog=specs, mithi_dir=mithi_dir)
+
+    assert mgr.is_installed("mithi-tiny") is True
+    assert mgr.is_installed("mithi-v1-edge") is True
+    assert mgr.get_mithi_model_dir("mithi-tiny:charvi") == tiny_dir
+    assert mgr.get_mithi_model_dir("mithi-v1-edge:satvik") == edge_dir
+
+    assert mgr.delete_pack("mithi-tiny") is True
+    assert mgr.is_installed("mithi-tiny") is False
+    assert mgr.get_mithi_model_dir("mithi-tiny:charvi") is None
+    assert mgr.is_installed("mithi-v1-edge") is True
+    assert edge_dir.is_dir()

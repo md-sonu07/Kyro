@@ -4,8 +4,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 from app.core.activity_log import activity_log
-from app.models.manager import find_piper_binary, model_manager
-from app.tts.service import PiperTTSProvider, tts_service
+from app.models.manager import find_mithi_runtime, find_piper_binary, model_manager
+from app.tts.service import MithiTTSProvider, PiperTTSProvider, tts_service
 from app.voice.stt import STTRequestContext, TinyASRSTTProvider
 
 router = APIRouter(prefix="/models", tags=["models"])
@@ -94,8 +94,13 @@ async def preview_model(pack_id: str):
     sample_text = spec.sample_input or "Hello, I am Kyro."
 
     # 1. If installed locally with Piper CLI, synthesize live locally
-    if model_manager.is_installed(pack_id) and find_piper_binary():
+    if spec.engine == "piper" and model_manager.is_installed(pack_id) and find_piper_binary():
         data, media_type = await PiperTTSProvider().synthesize(sample_text, spec.model_ref)
+        if data:
+            return Response(content=data, media_type=media_type or "audio/wav")
+
+    if spec.engine == "mithi" and model_manager.is_installed(pack_id) and find_mithi_runtime():
+        data, media_type = await MithiTTSProvider().synthesize(sample_text, f"{spec.id}:charvi")
         if data:
             return Response(content=data, media_type=media_type or "audio/wav")
 
@@ -194,6 +199,32 @@ async def test_model(pack_id: str):
             action="test",
             summary=f"Tested {spec.name} ({len(data)} bytes)",
             provider="piper",
+            status="ok",
+            latency_ms=latency,
+            details={"pack_id": pack_id},
+        )
+        return {
+            "ok": True,
+            "pack_id": pack_id,
+            "bytes": len(data),
+            "media_type": media_type,
+            "latency_ms": latency,
+        }
+
+    if spec.category == "tts" and spec.engine == "mithi":
+        data, media_type = await MithiTTSProvider().synthesize(sample_text, f"{spec.id}:charvi")
+        latency = round((time.time() - start) * 1000, 1)
+        if not data:
+            return {
+                "ok": False,
+                "pack_id": pack_id,
+                "error": "Mithi Python runtime (torch, transformers, safetensors, soundfile) unavailable or synthesis failed",
+            }
+        activity_log.record(
+            category="model",
+            action="test",
+            summary=f"Tested {spec.name} ({len(data)} bytes)",
+            provider="mithi",
             status="ok",
             latency_ms=latency,
             details={"pack_id": pack_id},

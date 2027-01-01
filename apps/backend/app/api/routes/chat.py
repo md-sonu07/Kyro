@@ -4,6 +4,7 @@ from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 import json
 import time
+from app.ai.discovery import discover_ai_endpoints, fetch_provider_models
 from app.ai.providers.base import Message
 from app.ai.providers.cloud import CloudProvider
 from app.ai.providers.ollama import OllamaProvider
@@ -29,12 +30,62 @@ class ChatRequest(BaseModel):
     temperature: Optional[float] = None
     max_tokens: Optional[int] = None
     custom_headers: Optional[Dict[str, str]] = None
+    voice_mode: Optional[bool] = False
+    num_ctx: Optional[int] = None
+    think: Optional[bool] = None
+    keep_alive: Optional[str] = None
+
+class WarmupRequest(BaseModel):
+    provider: Optional[str] = "ollama"
+    model: Optional[str] = None
+    base_url: Optional[str] = None
+    keep_alive: Optional[str] = "15m"
+
+class FetchModelsRequest(BaseModel):
+    provider: str
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    custom_headers: Optional[Dict[str, str]] = None
+
 
 @router.get("/providers")
 async def get_providers():
     """List all AI providers (Ollama local, Cloud, Fallback) and their live availability."""
     providers = await ai_router.list_available_providers()
     return {"providers": providers}
+
+
+@router.get("/discover")
+async def discover_endpoints():
+    """Auto-discover running local AI servers, .env-configured providers, and free/custom endpoint suggestions."""
+    return await discover_ai_endpoints()
+
+
+@router.post("/models/fetch")
+async def fetch_models(request: FetchModelsRequest):
+    """Fetch live available models for a provider using caller key/base_url or backend .env (free/local sorted first)."""
+    start = time.time()
+    result = await fetch_provider_models(
+        provider_id=request.provider,
+        api_key=request.api_key,
+        base_url=request.base_url,
+        custom_headers=request.custom_headers,
+    )
+    latency = round((time.time() - start) * 1000, 1)
+    activity_log.record(
+        category="chat",
+        action="fetch_models",
+        summary=(
+            f"Fetched {len(result['models'])} models for {result['provider']} ({result['free_count']} free)"
+            if result["ok"]
+            else f"Model fetch failed for {result['provider']}"
+        ),
+        provider=result["provider"],
+        status="ok" if result["ok"] else "error",
+        latency_ms=latency,
+        details={"count": len(result["models"]), "free_count": result["free_count"], "error": result["error"]},
+    )
+    return result
 
 
 @router.get("/ollama/models")
@@ -47,6 +98,28 @@ async def list_ollama_models(base_url: Optional[str] = Query(default=None)):
     available = await ollama.is_available(base_url=target)
     models = await ollama.list_models(base_url=target) if available else []
     return {"available": available, "base_url": target, "models": models}
+
+
+@router.post("/warmup")
+async def warmup_provider(request: WarmupRequest):
+    """Preload a local Ollama model into RAM/GPU so the first voice reply is fast."""
+    target_provider = (request.provider or "ollama").strip().lower()
+    if target_provider != "ollama":
+        return {"ok": True, "provider": target_provider, "skipped": True}
+    ollama = ai_router.providers.get("ollama")
+    if not isinstance(ollama, OllamaProvider):
+        return {"ok": False, "provider": "ollama", "error": "Ollama provider unavailable"}
+    start = time.time()
+    available = await ollama.is_available(base_url=request.base_url)
+    if not available:
+        return {"ok": False, "provider": "ollama", "error": "Ollama not reachable"}
+    res = await ollama.warmup(
+        model=request.model,
+        base_url=request.base_url,
+        keep_alive=request.keep_alive or "15m",
+    )
+    res["latency_ms"] = round((time.time() - start) * 1000, 1)
+    return res
 
 
 @router.post("/test")
@@ -186,6 +259,17 @@ async def send_message(request: ChatRequest):
         if request.custom_headers:
             kwargs["extra_headers"] = request.custom_headers
 
+    if provider.name == "ollama":
+        kwargs["keep_alive"] = request.keep_alive or "15m"
+        if request.num_ctx is not None:
+            kwargs["num_ctx"] = request.num_ctx
+        elif request.voice_mode:
+            kwargs["num_ctx"] = 2048
+        if request.think is not None:
+            kwargs["think"] = request.think
+        elif request.voice_mode:
+            kwargs["think"] = False
+
     start = time.time()
     reply = await provider.generate(prepared, **kwargs)
     latency = (time.time() - start) * 1000
@@ -247,6 +331,10 @@ async def stream_message(request: ChatRequest):
                 temperature=request.temperature,
                 max_tokens=request.max_tokens,
                 extra_headers=request.custom_headers,
+                voice_mode=bool(request.voice_mode),
+                num_ctx=request.num_ctx,
+                think=request.think,
+                keep_alive=request.keep_alive,
             ):
                 if chunk.provider:
                     used_provider = chunk.provider

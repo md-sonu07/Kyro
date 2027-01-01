@@ -44,25 +44,70 @@ class OllamaProvider(BaseAIProvider):
             return models[0]
         return self.model
 
-    async def generate(self, messages: List[Message], **kwargs) -> str:
-        target_url = (kwargs.get("base_url") or self.base_url).rstrip("/")
-        model_to_use = await self.resolve_model(kwargs.get("model"), base_url=target_url)
-        url = f"{target_url}/api/chat"
+    @staticmethod
+    def _build_chat_payload(
+        resolved_model: str,
+        messages: List[Message],
+        stream: bool,
+        **kwargs,
+    ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
-            "model": model_to_use,
+            "model": resolved_model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": False,
+            "stream": stream,
+            "keep_alive": kwargs.get("keep_alive") or "15m",
         }
         options: Dict[str, Any] = {}
         if kwargs.get("temperature") is not None:
             options["temperature"] = kwargs["temperature"]
         if kwargs.get("max_tokens") is not None:
             options["num_predict"] = kwargs["max_tokens"]
+        num_ctx = kwargs.get("num_ctx")
+        if isinstance(num_ctx, int) and num_ctx > 0:
+            options["num_ctx"] = num_ctx
         if options:
             payload["options"] = options
+        if kwargs.get("think") is False:
+            payload["think"] = False
+        return payload
+
+    async def warmup(
+        self,
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+        keep_alive: str = "15m",
+    ) -> Dict[str, Any]:
+        """Preload Ollama model into RAM/GPU so the first voice turn starts immediately."""
+        target_url = (base_url or self.base_url).rstrip("/")
+        model_to_use = await self.resolve_model(model, base_url=target_url)
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                res = await client.post(
+                    f"{target_url}/api/chat",
+                    json={
+                        "model": model_to_use,
+                        "messages": [],
+                        "stream": False,
+                        "keep_alive": keep_alive or "15m",
+                    },
+                )
+                res.raise_for_status()
+            return {"ok": True, "provider": "ollama", "model": model_to_use}
+        except Exception as e:
+            logger.debug(f"Ollama warmup skipped/failed ({model_to_use}): {e}")
+            return {"ok": False, "provider": "ollama", "model": model_to_use, "error": str(e)}
+
+    async def generate(self, messages: List[Message], **kwargs) -> str:
+        target_url = (kwargs.get("base_url") or self.base_url).rstrip("/")
+        model_to_use = await self.resolve_model(kwargs.get("model"), base_url=target_url)
+        url = f"{target_url}/api/chat"
+        payload = self._build_chat_payload(model_to_use, messages, stream=False, **kwargs)
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             res = await client.post(url, json=payload)
+            if res.status_code == 400 and "think" in payload:
+                payload = {k: v for k, v in payload.items() if k != "think"}
+                res = await client.post(url, json=payload)
             res.raise_for_status()
             data = res.json()
             return data.get("message", {}).get("content", "")
@@ -71,20 +116,33 @@ class OllamaProvider(BaseAIProvider):
         target_url = (kwargs.get("base_url") or self.base_url).rstrip("/")
         model_to_use = await self.resolve_model(kwargs.get("model"), base_url=target_url)
         url = f"{target_url}/api/chat"
-        payload: Dict[str, Any] = {
-            "model": model_to_use,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": True,
-        }
-        options: Dict[str, Any] = {}
-        if kwargs.get("temperature") is not None:
-            options["temperature"] = kwargs["temperature"]
-        if kwargs.get("max_tokens") is not None:
-            options["num_predict"] = kwargs["max_tokens"]
-        if options:
-            payload["options"] = options
+        payload = self._build_chat_payload(model_to_use, messages, stream=True, **kwargs)
+
         async with httpx.AsyncClient(timeout=120.0) as client:
             async with client.stream("POST", url, json=payload) as response:
+                if response.status_code == 400 and "think" in payload:
+                    retry_payload = {k: v for k, v in payload.items() if k != "think"}
+                    async with client.stream("POST", url, json=retry_payload) as retry_resp:
+                        retry_resp.raise_for_status()
+                        async for line in retry_resp.aiter_lines():
+                            if not line:
+                                continue
+                            try:
+                                data = json.loads(line)
+                                chunk_text = data.get("message", {}).get("content", "")
+                                is_done = data.get("done", False)
+                                yield AIResponseChunk(
+                                    content=chunk_text,
+                                    done=is_done,
+                                    model=model_to_use,
+                                    provider="ollama",
+                                )
+                                if is_done:
+                                    break
+                            except Exception as e:
+                                logger.warning(f"Error parsing Ollama stream chunk: {e}")
+                    return
+
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line:

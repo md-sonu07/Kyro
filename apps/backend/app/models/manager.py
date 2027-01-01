@@ -1,10 +1,12 @@
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import platform
 import re
 import shutil
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Dict, List, Optional
@@ -16,6 +18,7 @@ from app.core.logging import logger
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 PIPER_MODELS_DIR = REPO_ROOT / "data" / "models" / "piper"
+MITHI_MODELS_DIR = REPO_ROOT / "data" / "models" / "mithi"
 CUSTOM_MODELS_DIR = REPO_ROOT / "data" / "models" / "custom"
 CUSTOM_PACKS_FILE = REPO_ROOT / "data" / "models" / "custom_packs.json"
 
@@ -56,11 +59,26 @@ def find_piper_binary() -> Optional[str]:
     return _find_binary(
         "piper",
         [
+            Path(sys.executable).parent / "piper",
             Path.home() / ".local" / "bin" / "piper",
             Path("/opt/homebrew/bin/piper"),
             Path("/usr/local/bin/piper"),
         ],
     )
+
+
+def find_mithi_runtime() -> bool:
+    """Return True if core Mithi Python inference dependencies are available."""
+    required = (
+        "torch",
+        "transformers",
+        "safetensors",
+        "soundfile",
+        "misaki",
+        "espeakng_loader",
+        "phonemizer",
+    )
+    return all(importlib.util.find_spec(mod) is not None for mod in required)
 
 
 def find_ffmpeg_binary() -> Optional[str]:
@@ -98,6 +116,7 @@ class ModelPackSpec(BaseModel):
     sample_latency: Optional[str] = None
     is_custom: bool = False
     local_path: Optional[str] = None
+    hf_repo: Optional[str] = None
 
 
 class ModelPackInfo(BaseModel):
@@ -123,6 +142,25 @@ class ModelPackInfo(BaseModel):
     sample_latency: Optional[str] = None
     is_custom: bool = False
     local_path: Optional[str] = None
+
+
+def _mithi_fallback_assets(repo_id: str) -> List[PackAsset]:
+    core_files = (
+        "config.json",
+        "chars.json",
+        "run.py",
+        "decoder.safetensors",
+        "writer.safetensors",
+        "word_encoder.safetensors",
+        "voices.safetensors",
+    )
+    return [
+        PackAsset(
+            filename=fname,
+            url=f"https://huggingface.co/{repo_id}/resolve/main/{fname}",
+        )
+        for fname in core_files
+    ]
 
 
 PACK_CATALOG: List[ModelPackSpec] = [
@@ -324,6 +362,36 @@ PACK_CATALOG: List[ModelPackSpec] = [
             ),
         ],
     ),
+    ModelPackSpec(
+        id="mithi-tiny",
+        name="Mithi Tiny (11 Indic + EN)",
+        category="tts",
+        engine="mithi",
+        model_ref="mithi-tiny",
+        language="hi/en/indic",
+        size_bytes=10 * 1024 * 1024,
+        description="Ultra-compact ~10 MB offline Indian + English TTS (2 voices: Satvik, Charvi)",
+        gender="Multi",
+        accent="IN",
+        sample_input="नमस्ते! मैं कायरो हूँ, आपका पर्सनल एआई असिस्टेंट।",
+        hf_repo="Oomni/mithi-tiny",
+        assets=_mithi_fallback_assets("Oomni/mithi-tiny"),
+    ),
+    ModelPackSpec(
+        id="mithi-v1-edge",
+        name="Mithi v1 Edge (10 Voices · 11 Langs)",
+        category="tts",
+        engine="mithi",
+        model_ref="mithi-v1-edge",
+        language="hi/en/indic",
+        size_bytes=39 * 1024 * 1024,
+        description="Compact ~39 MB offline Indian + English TTS (10 voices: Charvi, Satvik, Ahana, Anirban & more)",
+        gender="Multi",
+        accent="IN",
+        sample_input="नमस्ते! मैं कायरो हूँ, आपका पर्सनल एआई असिस्टेंट।",
+        hf_repo="Oomni/mithi-v1-edge",
+        assets=_mithi_fallback_assets("Oomni/mithi-v1-edge"),
+    ),
 ]
 
 
@@ -333,6 +401,7 @@ class ModelManager:
         catalog: Optional[List[ModelPackSpec]] = None,
         tinyasr_dir: Optional[Path] = None,
         piper_dir: Optional[Path] = None,
+        mithi_dir: Optional[Path] = None,
         custom_dir: Optional[Path] = None,
         custom_packs_file: Optional[Path] = None,
     ):
@@ -340,6 +409,7 @@ class ModelManager:
         self._catalog: Dict[str, ModelPackSpec] = {p.id: p for p in source_catalog}
         self._tinyasr_dir = tinyasr_dir
         self._piper_dir = piper_dir
+        self._mithi_dir = mithi_dir
         self._custom_dir = custom_dir
         self._custom_packs_file: Optional[Path] = (
             custom_packs_file
@@ -379,14 +449,35 @@ class ModelManager:
             return self._tinyasr_dir or get_tinyasr_cache_dir()
         if engine == "piper":
             return self._piper_dir or PIPER_MODELS_DIR
+        if engine == "mithi":
+            return self._mithi_dir or MITHI_MODELS_DIR
         return self._custom_dir or CUSTOM_MODELS_DIR
 
-    def _asset_paths(self, spec: ModelPackSpec) -> List[Path]:
+    def _pack_dir(self, spec: ModelPackSpec) -> Path:
         base = self._dir_for_engine(spec.engine)
+        if spec.engine == "mithi":
+            return base / spec.id
+        return base
+
+    def _asset_paths(self, spec: ModelPackSpec) -> List[Path]:
+        base = self._pack_dir(spec)
         return [base / asset.filename for asset in spec.assets]
 
     def get_pack(self, pack_id: str) -> Optional[ModelPackSpec]:
         return self._catalog.get(pack_id)
+
+    def get_mithi_model_dir(self, voice_or_ref: str) -> Optional[Path]:
+        pack_key = (voice_or_ref or "").split(":", 1)[0].strip()
+        if not pack_key:
+            return None
+        for spec in self._catalog.values():
+            if spec.engine == "mithi" and (spec.id == pack_key or spec.model_ref == pack_key):
+                if spec.local_path:
+                    local = Path(spec.local_path).expanduser()
+                    return local if local.exists() else None
+                if self.is_installed(spec.id):
+                    return self._pack_dir(spec)
+        return None
 
     def get_piper_model_path(self, model_ref: str) -> Optional[Path]:
         for spec in self._catalog.values():
@@ -412,6 +503,18 @@ class ModelManager:
             return False
         if spec.local_path:
             return Path(spec.local_path).expanduser().exists()
+        if spec.engine == "mithi":
+            pack_dir = self._pack_dir(spec)
+            marker = pack_dir / ".installed.json"
+            if marker.is_file():
+                try:
+                    data = json.loads(marker.read_text(encoding="utf-8"))
+                    files = data.get("files") if isinstance(data, dict) else None
+                    if isinstance(files, list) and len(files) > 0:
+                        return all((pack_dir / rel).is_file() for rel in files)
+                except Exception:
+                    return False
+            return (pack_dir / "run.py").is_file() and any(pack_dir.glob("*.safetensors"))
         if not spec.assets:
             return False
         for asset, path in zip(spec.assets, self._asset_paths(spec)):
@@ -429,6 +532,16 @@ class ModelManager:
             if p.is_dir():
                 return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
             return spec.size_bytes
+        if spec.engine == "mithi":
+            pack_dir = self._pack_dir(spec)
+            if pack_dir.is_dir():
+                total = sum(
+                    f.stat().st_size
+                    for f in pack_dir.rglob("*")
+                    if f.is_file() and f.name != ".installed.json" and not f.name.endswith(".part")
+                )
+                return total if total > 0 else spec.size_bytes
+            return spec.size_bytes
         total = 0
         for path in self._asset_paths(spec):
             if path.is_file():
@@ -438,6 +551,7 @@ class ModelManager:
     def list_packs(self) -> List[ModelPackInfo]:
         tinyasr_ok = find_tinyasr_binary() is not None
         piper_ok = find_piper_binary() is not None
+        mithi_ok = find_mithi_runtime()
         items: List[ModelPackInfo] = []
         for spec in self._catalog.values():
             installed = self.is_installed(spec.id)
@@ -447,6 +561,8 @@ class ModelManager:
                 if spec.engine == "tinyasr"
                 else piper_ok
                 if spec.engine == "piper"
+                else mithi_ok
+                if spec.engine == "mithi"
                 else True
             )
             items.append(
@@ -507,8 +623,8 @@ class ModelManager:
             raise ValueError("Category must be 'stt', 'tts', or 'vad'")
 
         clean_engine = (engine or "custom").strip().lower()
-        if clean_engine not in {"tinyasr", "piper", "custom"}:
-            raise ValueError("Engine must be 'tinyasr', 'piper', or 'custom'")
+        if clean_engine not in {"tinyasr", "piper", "mithi", "custom"}:
+            raise ValueError("Engine must be 'tinyasr', 'piper', 'mithi', or 'custom'")
 
         clean_local = (local_path or "").strip() or None
         clean_url = (download_url or "").strip() or None
@@ -581,6 +697,7 @@ class ModelManager:
         return {
             "tinyasr": find_tinyasr_binary() is not None,
             "piper": find_piper_binary() is not None,
+            "mithi": find_mithi_runtime(),
             "ffmpeg": find_ffmpeg_binary() is not None,
         }
 
@@ -613,22 +730,84 @@ class ModelManager:
         self._tasks[pack_id] = asyncio.create_task(self._download_pack(pack_id))
         return next(p for p in self.list_packs() if p.id == pack_id)
 
+    async def _fetch_hf_manifest_assets(
+        self,
+        client: httpx.AsyncClient,
+        repo_id: str,
+    ) -> List[PackAsset]:
+        api_url = f"https://huggingface.co/api/models/{repo_id}/tree/main?recursive=true"
+        allowed_suffixes = {
+            ".safetensors",
+            ".json",
+            ".py",
+            ".bin",
+            ".model",
+            ".pt",
+            ".txt",
+            ".spm",
+            ".tiktoken",
+            ".vocab",
+        }
+        skip_suffixes = {".md", ".wav", ".mp3", ".png", ".jpg", ".jpeg", ".gitattributes"}
+        skip_names = {"LICENSE", "README", "README.md", ".gitattributes"}
+        assets: List[PackAsset] = []
+        try:
+            res = await client.get(api_url, timeout=20.0)
+            res.raise_for_status()
+            entries = res.json()
+            if not isinstance(entries, list):
+                return []
+            for entry in entries:
+                if not isinstance(entry, dict) or entry.get("type") != "file":
+                    continue
+                rel_path = str(entry.get("path") or "").strip()
+                if not rel_path or rel_path.startswith("/") or rel_path.startswith(".") or ".." in rel_path.split("/"):
+                    continue
+                if rel_path.startswith("onnx/"):
+                    continue
+                p = Path(rel_path)
+                if p.name in skip_names or p.suffix.lower() in skip_suffixes:
+                    continue
+                if p.suffix.lower() not in allowed_suffixes:
+                    continue
+                size = int(entry.get("size") or 0)
+                if not size and isinstance(entry.get("lfs"), dict):
+                    size = int(entry["lfs"].get("size") or 0)
+                assets.append(
+                    PackAsset(
+                        filename=rel_path,
+                        url=f"https://huggingface.co/{repo_id}/resolve/main/{rel_path}",
+                        size_bytes=size,
+                    )
+                )
+        except Exception as e:
+            logger.warning(f"[ModelManager] Failed fetching HF manifest for {repo_id}: {e}")
+            return []
+        return assets
+
     async def _download_pack(self, pack_id: str) -> None:
         spec = self._catalog[pack_id]
-        target_dir = self._dir_for_engine(spec.engine)
+        target_dir = self._pack_dir(spec)
         target_dir.mkdir(parents=True, exist_ok=True)
         logger.info(f"[ModelManager] Downloading pack '{pack_id}' into {target_dir}")
 
         try:
-            total_expected = sum(a.size_bytes for a in spec.assets) or spec.size_bytes
-            downloaded_all = 0
-
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=20.0), follow_redirects=True) as client:
-                for asset in spec.assets:
+                assets_to_download = list(spec.assets)
+                if spec.hf_repo:
+                    manifest_assets = await self._fetch_hf_manifest_assets(client, spec.hf_repo)
+                    if manifest_assets:
+                        assets_to_download = manifest_assets
+
+                total_expected = sum(a.size_bytes for a in assets_to_download) or spec.size_bytes
+                downloaded_all = 0
+
+                for asset in assets_to_download:
                     dest = target_dir / asset.filename
+                    dest.parent.mkdir(parents=True, exist_ok=True)
                     tmp_path: Optional[Path] = None
                     try:
-                        with NamedTemporaryFile(dir=target_dir, delete=False, suffix=".part") as tmp:
+                        with NamedTemporaryFile(dir=dest.parent, delete=False, suffix=".part") as tmp:
                             tmp_path = Path(tmp.name)
                             sha = hashlib.sha256()
                             async with client.stream("GET", asset.url) as res:
@@ -653,13 +832,26 @@ class ModelManager:
                         if tmp_path is not None:
                             tmp_path.unlink(missing_ok=True)
 
+            if spec.engine == "mithi":
+                marker = target_dir / ".installed.json"
+                marker.write_text(
+                    json.dumps(
+                        {
+                            "hf_repo": spec.hf_repo,
+                            "files": [a.filename for a in assets_to_download],
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+
             self._progress[pack_id] = 100
             self._errors[pack_id] = None
             logger.info(f"[ModelManager] Pack '{pack_id}' installed successfully.")
             activity_log.record(
                 category="model",
                 action="download",
-                summary=f"Downloaded {spec.name} ({round(spec.size_bytes / (1024 * 1024), 1)} MB)",
+                summary=f"Downloaded {spec.name} ({round(self._actual_size_bytes(spec) / (1024 * 1024), 1)} MB)",
                 provider=spec.engine,
                 status="ok",
                 details={"pack_id": pack_id, "language": spec.language},
@@ -694,10 +886,16 @@ class ModelManager:
 
         removed_any = False
         if not spec.local_path:
-            for path in self._asset_paths(spec):
-                if path.is_file():
-                    path.unlink(missing_ok=True)
+            if spec.engine == "mithi":
+                pack_dir = self._pack_dir(spec)
+                if pack_dir.is_dir():
+                    shutil.rmtree(pack_dir, ignore_errors=True)
                     removed_any = True
+            else:
+                for path in self._asset_paths(spec):
+                    if path.is_file():
+                        path.unlink(missing_ok=True)
+                        removed_any = True
 
         if spec.is_custom:
             self._catalog.pop(pack_id, None)
