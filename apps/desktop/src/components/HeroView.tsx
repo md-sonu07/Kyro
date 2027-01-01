@@ -36,22 +36,11 @@ export const HeroView: React.FC<HeroViewProps> = ({
     <div className="min-h-full flex flex-col items-center justify-center px-6 py-10 max-w-[780px] mx-auto w-full space-y-6 select-none font-sans">
       {/* Clean Minimal Emblem + Greeting */}
       <div className="flex flex-col items-center text-center space-y-3.5">
-        <span className="w-9 h-9 rounded-xl bg-[#18181B] dark:bg-[#ECECEC] text-white dark:text-[#171717] flex items-center justify-center">
-          <svg
-            viewBox="0 0 16 16"
-            className="w-5 h-5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M4.2 3v10" />
-            <path d="M11.6 3.5L5.2 8.2l6.4 4.8" />
-            <path d="M9.8 3.2h2.6v2.6" />
-          </svg>
-        </span>
+        <img
+          src="/kyro-logo.png"
+          alt="Kyro"
+          className="w-12 h-12 rounded-2xl object-contain shadow-sm"
+        />
 
         <div className="space-y-1.5">
           <h1 className="text-3xl font-semibold tracking-tight text-[#18181B] dark:text-[#ECECEC]">

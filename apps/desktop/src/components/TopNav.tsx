@@ -20,23 +20,12 @@ export const TopNav: React.FC<TopNavProps> = ({
   return (
     <header className="h-14 w-full flex items-center justify-between pl-0 pr-6 titlebar-drag select-none shrink-0 bg-[#FAF7F2]/60 dark:bg-[#171717]/80 backdrop-blur-md border-b border-[#EBE5DC]/70 dark:border-[#242424] z-20 font-sans">
       {/* Kyro Brand Pill Tab — attached flush to left sidebar border, rounded-r-full */}
-      <div className="titlebar-no-drag flex items-center gap-2 pl-4 pr-4 py-1.5 rounded-r-full bg-[#FFFFFF] dark:bg-[#212121] border border-l-0 border-[#EAE4DB] dark:border-[#2E2E2E] select-none">
-        <span className="w-5 h-5 rounded-[6px] bg-[#18181B] dark:bg-[#ECECEC] text-white dark:text-[#171717] flex items-center justify-center shrink-0">
-          <svg
-            viewBox="0 0 16 16"
-            className="w-3.5 h-3.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M4.2 3v10" />
-            <path d="M11.6 3.5L5.2 8.2l6.4 4.8" />
-            <path d="M9.8 3.2h2.6v2.6" />
-          </svg>
-        </span>
+      <div className="titlebar-no-drag flex items-center gap-2 pl-3 pr-4 py-1.5 rounded-r-full bg-[#FFFFFF] dark:bg-[#212121] border border-l-0 border-[#EAE4DB] dark:border-[#2E2E2E] select-none">
+        <img
+          src="/kyro-logo.png"
+          alt="Kyro"
+          className="w-6 h-6 rounded-[6px] object-contain shrink-0"
+        />
         <span className="text-[12.5px] font-bold tracking-[0.06em] text-[#18181B] dark:text-[#ECECEC] uppercase leading-none">
           Kyro
         </span>

@@ -386,6 +386,16 @@ app.on('activate', () => {
 });
 
 app.whenReady().then(() => {
+  if (process.platform === 'darwin') {
+    const dockIconCandidates = [
+      path.join(process.env.APP_ROOT || '', 'build', 'icon.png'),
+      path.join(process.env.VITE_PUBLIC || '', 'kyro-logo.png'),
+    ];
+    const dockIconPath = dockIconCandidates.find((p) => p && fs.existsSync(p));
+    if (dockIconPath) {
+      app.dock?.setIcon(dockIconPath);
+    }
+  }
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('app:platform', () => process.platform);
 
